@@ -27,7 +27,7 @@ Then:
 
 | Zohaib: scanner core (DNS on the wire + chain of trust) | Krish: data, classification and results |
 |---|---|
-| **Contracts PR, first, on day 1:** package skeleton, `pyproject.toml`, `record.py` dataclasses, `constants.py` (statuses + problem codes), stubs with the signatures below | `prepare_data.py`: download Tranco by ID, RouteViews RIB → `ipasn.dat`, CAIDA as2org, IANA algorithm CSVs, root-anchors.xml; record dates in `data/manifest.json` |
+| **Contracts PR, first, on day 1:** package skeleton, `pyproject.toml`, `record.py` dataclasses, `constants.py` (statuses + problem codes), stubs with the signatures below | `prepare_data.py`: download Tranco by ID, RouteViews RIBs (**IPv4 and IPv6**) → one combined `ipasn.dat`, CAIDA as2org, IANA algorithm CSVs, root-anchors.xml; record dates in `data/manifest.json` |
 | `query.py`: async DNS engine | `domains.py`: load + normalize + dedupe |
 | `delegation.py`: zone cuts, parent NS/DS, child NS, NS name → IPs | `asnmap.py`: IP → ASN, prefix, org |
 | `dnssec.py`: DS↔DNSKEY, signatures, validity windows, the parent's chain from the root | `algorithms.py`: algorithm names + deprecation flags from IANA |
@@ -36,7 +36,7 @@ Then:
 | `scan.py`: per-domain pipeline, global concurrency, ties all modules together | `store.py`: SQLite, resume, CSV export |
 | `main.py` (repo root): the CLI | `analysis.py`: summary tables + PNG charts |
 | `tests/fakedns/`: simulated signed hierarchy + fake authoritative servers | `crossval.py`: DNSViz + public resolver + known domains |
-| Live test runs on Zohaib's Mac (≤ ~1k domains) | `check_network.py`, `AWS_SETUP.md`; launches and runs the EC2 instance |
+| Live test runs on Zohaib's Mac (≤ ~1k domains); fixes scanner bugs found in the EC2 runs | `check_network.py`, `AWS_SETUP.md`; **all EC2 work** (it's Krish's AWS account): launch, IPv6, setup, the 1k/10k test runs and the full 1M run, monitoring, copying results off, cleanup |
 
 Krish's `prepare_data`, `domains`, `asnmap`, `algorithms` and `check_network` don't depend on the contracts PR, so Krish starts on those immediately. `classify`, `store`, the CSV code and `analysis` start once the contracts PR is merged (target: day 1).
 
@@ -49,7 +49,8 @@ Krish's `prepare_data`, `domains`, `asnmap`, `algorithms` and `check_network` do
 
 ## Run environment
 
-- The scan runs on **AWS EC2** (free-tier credits): Ubuntu 24.04, a t3.small (a t3.micro may get CPU-throttled), a US region, **IPv6 enabled** on the VPC/subnet, the run inside `tmux`, and `ulimit -n 65535`.
+- The scan runs on **AWS EC2, in Krish's AWS account** (free-tier credits). Krish owns the instance, the costs and the cleanup. So Zohaib can debug runs too, Krish adds Zohaib's SSH public key to the instance's `~/.ssh/authorized_keys`. Never put AWS credentials or keys in the repo.
+- Instance: Ubuntu 24.04, a t3.small (a t3.micro may get CPU-throttled), a US region, **IPv6 enabled** on the VPC/subnet, the run inside `tmux`, and `ulimit -n 65535`.
 - Don't send heavy traffic through the VPC resolver. Query authoritative servers directly. Use a recursive resolver only for NS-hostname A/AAAA lookups, and cache them.
 - Sandboxed dev environments may intercept DNS (a root server "answering" NXDOMAIN for `com.`). So:
   - Unit tests must not need the network.
@@ -88,7 +89,7 @@ Run the other tools as `python -m dnssec_scan.<module>` (prepare_data, check_net
 | scan.py | Runs the per-domain pipeline below for many domains concurrently and saves each result as it finishes |
 | crossval.py | Compare against a public validating resolver (AD bit / SERVFAIL) and DNSViz (`dnsviz probe` + `grok`), plus known test domains |
 | analysis.py | Status shares (and "strict secure"), top problems, per-ASN and per-org results, algorithm usage, NSEC vs NSEC3 / opt-out / iterations, TCP support. Writes summary tables (CSV) + PNG charts |
-| prepare_data.py | Download Tranco, the RouteViews RIB (→ ipasn.dat), CAIDA as2org, the IANA algorithm CSVs, and the root trust anchors (root-anchors.xml); record the dates |
+| prepare_data.py | Download Tranco, the RouteViews RIBs for IPv4 and IPv6 (merged → one ipasn.dat, so IPv6 NS addresses get an ASN too), CAIDA as2org, the IANA algorithm CSVs, and the root trust anchors (root-anchors.xml); record the dates |
 | check_network.py | Pre-flight network test (see above) |
 
 ## Shared contracts (the interfaces between the two halves)
@@ -236,7 +237,7 @@ Also store the full per-domain record as JSON in SQLite, for analysis.
 - No network in unit tests. Each owner writes the tests for their own modules.
 - Zohaib: `tests/fakedns/` builds a simulated signed hierarchy (synthetic root → TLD → domains, ECDSA P-256 keys), served by fake in-process authoritative servers behind query.py's `Transport`. It includes one domain per status and per major problem (expired RRSIG, DS mismatch, NSEC3 opt-out, compact denial, an inconsistent server, RSASHA1).
 - Krish: `classify`, `store`, `analysis` and the CSV code are tested on hand-built `DomainRecord`s. `asnmap` and `algorithms` use tiny fixture files in `tests/fixtures/`.
-- Live tests: on Zohaib's Mac, ≤ ~1k domains. Then 1k and 10k Tranco samples on EC2 before the full run.
+- Live tests: on Zohaib's Mac, ≤ ~1k domains. Then Krish runs 1k and 10k Tranco samples on EC2 before the full run. Those are the first runs that probe IPv6 name servers.
 
 ## Scale and schedule
 
@@ -247,10 +248,10 @@ Also store the full per-domain record as JSON in SQLite, for analysis.
 |---|---|---|
 | 1 Thu Dec 3 | Contracts PR (merge ASAP), query.py | prepare_data, domains, algorithms |
 | 2 Fri Dec 4 | delegation, dnssec, denial, tests/fakedns | asnmap, classify, record CSV, store |
-| 3 Sat Dec 5 | tcp, scan.py, main.py, live ≤1k run on the Mac | check_network, AWS_SETUP, launch EC2, analysis |
-| 4–5 Sun–Mon | 10k test run on EC2 → start the full 1M; fix what it finds | crossval; analysis on partial results |
+| 3 Sat Dec 5 | tcp, scan.py, main.py, live ≤1k run on the Mac | check_network, AWS_SETUP, launch EC2 (IPv6 on), prepare_data on EC2, analysis |
+| 4–5 Sun–Mon | Fix whatever the EC2 test runs turn up; watch the full run's logs | 1k + 10k test runs on EC2 → start the full 1M in tmux; crossval; analysis on partial results |
 | 6 Tue Dec 8 | Cross-validation + final analysis (together) | |
-| 7 Wed Dec 9 | Buffer | |
+| 7 Wed Dec 9 | Buffer | Copy results off EC2, then terminate the instance and delete its disk |
 
 ## Tranco list
 
