@@ -1,7 +1,0 @@
-{"changed":"20260101","country":"US","name":"Example  Hosting, Inc.","organizationId":"EX-1","source":"ARIN","type":"Organization"}
-{"changed":"20260101","country":"DE","name":"Beispiel GmbH; Rechenzentrum | Nord","organizationId":"BSP-1","source":"RIPE","type":"Organization"}
-{"asn":"64500","changed":"20260101","name":"EXAMPLE-AS","organizationId":"EX-1","source":"ARIN","type":"ASN"}
-{"asn":"64501","changed":"20260101","name":"EXAMPLE-AS-2","organizationId":"EX-1","source":"ARIN","type":"ASN"}
-{"asn":"64510","changed":"20260101","name":"BSP-V6","organizationId":"BSP-1","source":"RIPE","type":"ASN"}
-{"asn":"64511","changed":"20260101","name":"ORPHAN-AS","organizationId":"MISSING-ORG","source":"RIPE","type":"ASN"}
-not json

@@ -1,8 +1,0 @@
-# name: AS Org
-# format:org_id|changed|org_name|country|source
-EX-1|20260101|Example  Hosting, Inc.|US|ARIN
-BSP-1|20260101|Beispiel GmbH|DE|RIPE
-# format:aut|changed|aut_name|org_id|opaque_id|source
-64500|20260101|EXAMPLE-AS|EX-1||ARIN
-64510|20260101|BSP-V6|BSP-1||RIPE
-64511|20260101|ORPHAN-AS|MISSING-ORG||RIPE
