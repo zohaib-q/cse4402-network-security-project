@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.coverage
+htmlcov/
+build/
+dist/
+
+# Downloaded data (RIB dumps, ipasn.dat, as2org, IANA CSVs, root anchors)
+data/
+
+# Scan outputs
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.db
+results*.csv
+analysis_out/
+logs/
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/

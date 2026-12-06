@@ -41,10 +41,10 @@ _EXTRACT = tldextract.TLDExtract(
 _LDH_LABEL = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 
 
-@dataclass
+@dataclass(frozen=True)
 class DomainEntry:
     rank: int | None
-    domain: str
+    domain: str  # normalized, lowercase, A-label, no trailing dot
 
 
 def _strip_url(name: str) -> str:
@@ -100,7 +100,12 @@ def normalize_domain(raw: str) -> str | None:
     name = name.lower().rstrip(".")
     if not _valid_hostname(name):
         return None
-    registrable = _EXTRACT(name).top_domain_under_public_suffix
+    ext = _EXTRACT(name)
+    # tldextract >= 5.3 renamed registered_domain to top_domain_under_public_suffix
+    if hasattr(ext, "top_domain_under_public_suffix"):
+        registrable = ext.top_domain_under_public_suffix
+    else:
+        registrable = ext.registered_domain
     if not registrable:  # a bare public suffix, or an unknown TLD
         return None
     return registrable
