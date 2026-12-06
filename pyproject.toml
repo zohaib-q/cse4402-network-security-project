@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dnssec-scan"
+version = "0.1.0"
+description = "Measure DNSSEC deployment and correctness across the Tranco top-1M"
+authors = [{ name = "Zohaib Quraishi" }, { name = "Krish Sawant" }]
+requires-python = ">=3.11"
+dependencies = [
+    "dnspython>=2.9",
+    "cryptography>=42",
+    "pyasn>=1.6.1",
+    "tldextract>=5.1",
+    "matplotlib>=3.8",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "pytest-cov>=5"]
+
+[tool.setuptools]
+packages = ["dnssec_scan"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# Live tests send real DNS traffic. Run them explicitly with: pytest -m live
+addopts = "-m 'not live'"
+markers = [
+    "live: sends real DNS queries over the network (skipped by default)",
+]
+filterwarnings = [
+    # cryptography warns that DSA is deprecated whenever dnspython imports its DSA support.
+    "ignore::DeprecationWarning:dns.dnssecalgs.*",
+    "ignore:DSA is deprecated",
+]
