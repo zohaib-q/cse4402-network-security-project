@@ -1,0 +1,12 @@
+Value,Description,Use for DNSSEC Delegation,Use for DNSSEC Validation,Implement for DNSSEC Delegation,Implement for DNSSEC Validation,Reference
+0,Reserved,MUST NOT,MUST NOT,MUST NOT,MUST NOT,[RFC 3658]
+1,SHA-1,MUST NOT,RECOMMENDED,MUST NOT,MUST,[RFC 3658]; [RFC 9905]
+2,SHA-256,RECOMMENDED,RECOMMENDED,MUST,MUST,[RFC 4509]
+3,GOST R 34.11-94 (DEPRECATED),MUST NOT,MUST NOT,MUST NOT,MUST NOT,[RFC 5933]; [Change the status of GOST Signature Algorithms in DNSSEC in the IETF stream to Historic]; [RFC 9906]
+4,SHA-384,MAY,RECOMMENDED,MAY,RECOMMENDED,[RFC 6605]
+5,GOST R 34.11-2012,MAY,MAY,MAY,MAY,[RFC 9558]
+6,SM3,MAY,MAY,MAY,MAY,[RFC 9563]
+7-127,Unassigned,,,,,
+128-252,Reserved,,,,,[RFC 9904]
+253-254,Reserved for Private Use,,,,,[RFC 9904]
+255,Unassigned,,,,,
