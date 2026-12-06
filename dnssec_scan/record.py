@@ -1,9 +1,4 @@
-"""Per-domain record: everything collected for one domain, plus its CSV row.
-
-SHARED CONTRACT. The dataclasses and their JSON round-trip are shared: change them
-only in a small PR that both Zohaib and Krish approve, and update CLAUDE.md with it.
-The CSV functions at the bottom (`to_csv_row`) belong to Krish.
-"""
+"""Per-domain record: everything collected for one domain, its JSON form and its CSV row."""
 
 from __future__ import annotations
 
@@ -42,7 +37,7 @@ class DenialInfo:
 
 @dataclass
 class ServerResult:
-    """Evidence from one name-server IP (filled by Zohaib's modules)."""
+    """Evidence from one name-server IP."""
 
     ns_name: str
     ip: str
@@ -147,7 +142,7 @@ def _parse_dt(s: str | None) -> datetime | None:
     return dt
 
 
-# ---- CSV serialization (Krish) ----------------------------------------------
+# ---- CSV serialization ------------------------------------------------------
 
 # Column order from the PDF, plus the TCP column (see CLAUDE.md "Output CSV").
 CSV_HEADER: list[str] = [
@@ -167,4 +162,4 @@ CSV_HEADER: list[str] = [
 
 def to_csv_row(rec: DomainRecord, algs: "AlgorithmRegistry") -> list[str]:
     """One CSV row in CSV_HEADER order (formats in CLAUDE.md "Output CSV")."""
-    raise NotImplementedError("Krish: record.to_csv_row")
+    raise NotImplementedError

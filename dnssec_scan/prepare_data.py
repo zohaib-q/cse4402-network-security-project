@@ -1,4 +1,4 @@
-"""Download the input data and record its dates in data/manifest.json (Krish).
+"""Download the input data and record its dates in data/manifest.json.
 
 Tranco (by list ID), RouteViews RIBs for IPv4 and IPv6 (merged into one ipasn.dat),
 CAIDA as2org, the IANA algorithm CSVs, and the root trust anchors (root-anchors.xml).
@@ -9,7 +9,7 @@ from __future__ import annotations
 
 
 def main(argv: list[str] | None = None) -> int:
-    raise NotImplementedError("Krish: prepare_data")
+    raise NotImplementedError
 
 
 if __name__ == "__main__":

@@ -1,8 +1,4 @@
-"""Shared constants: statuses, problem codes, server error codes, delegation outcomes.
-
-SHARED FILE: change it only in a small PR that both Zohaib and Krish approve,
-and update CLAUDE.md in the same PR.
-"""
+"""Statuses, problem codes, server error codes and delegation outcomes."""
 
 from __future__ import annotations
 

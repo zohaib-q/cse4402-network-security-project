@@ -1,4 +1,4 @@
-"""Summary tables (CSV) and PNG charts from a finished scan (Krish).
+"""Summary tables (CSV) and PNG charts from a finished scan.
 
 Status shares (and "strict secure"), top problems, per-ASN and per-org results,
 algorithm usage, NSEC vs NSEC3 / opt-out / iterations, TCP support.
@@ -9,7 +9,7 @@ from __future__ import annotations
 
 
 def main(argv: list[str] | None = None) -> int:
-    raise NotImplementedError("Krish: analysis")
+    raise NotImplementedError
 
 
 if __name__ == "__main__":

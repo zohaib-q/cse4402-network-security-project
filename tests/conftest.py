@@ -1,6 +1,4 @@
-"""Shared test helpers (SHARED FILE: both owners use these builders).
-
-Build records by overriding only the fields a test cares about:
+"""Test helpers. Build records by overriding only the fields a test cares about:
 
     rec = make_domain_record(ds=[make_ds()], servers=[make_server_result(chain_valid=True)])
 """

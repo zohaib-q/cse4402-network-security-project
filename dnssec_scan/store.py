@@ -1,4 +1,4 @@
-"""SQLite checkpointing, resume and CSV export (Krish).
+"""SQLite checkpointing, resume and CSV export.
 
 WAL mode; the full record is stored as JSON (DomainRecord.to_json) plus key columns.
 scan.py calls save() from a single asyncio thread, once per finished domain.
@@ -17,7 +17,7 @@ if TYPE_CHECKING:
 
 class Store:
     def __init__(self, path: Path) -> None:
-        raise NotImplementedError("Krish: Store")
+        raise NotImplementedError
 
     def set_meta(self, key: str, value: str) -> None:
         raise NotImplementedError

@@ -1,4 +1,4 @@
-"""DNSSEC algorithm names and deprecation flags from the IANA registries (Krish).
+"""DNSSEC algorithm names and deprecation flags from the IANA registries.
 
 Reads the IANA CSVs from data/ (downloaded by prepare_data.py) and falls back to
 an embedded table when they're missing.
@@ -17,7 +17,7 @@ class AlgorithmRegistry:
     @classmethod
     def load(cls, data_dir: Path | None = None) -> "AlgorithmRegistry":
         """Load from data_dir; use the embedded table when files are missing."""
-        raise NotImplementedError("Krish: AlgorithmRegistry.load")
+        raise NotImplementedError
 
     def sig_alg_name(self, n: int) -> str:
         """e.g. 13 -> "ECDSAP256SHA256"."""
@@ -40,4 +40,4 @@ class AlgorithmRegistry:
 
 def algorithm_problems(rec: "DomainRecord", reg: AlgorithmRegistry) -> list[str]:
     """deprecated_algorithm, deprecated_digest and nsec3_params_not_recommended."""
-    raise NotImplementedError("Krish: algorithms.algorithm_problems")
+    raise NotImplementedError

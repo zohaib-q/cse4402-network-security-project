@@ -1,4 +1,4 @@
-"""Cross-validation against a public validating resolver and DNSViz (Krish).
+"""Cross-validation against a public validating resolver and DNSViz.
 
 About 300 random domains plus known test domains (e.g. dnssec-failed.org).
 Run: python -m dnssec_scan.crossval
@@ -8,7 +8,7 @@ from __future__ import annotations
 
 
 def main(argv: list[str] | None = None) -> int:
-    raise NotImplementedError("Krish: crossval")
+    raise NotImplementedError
 
 
 if __name__ == "__main__":

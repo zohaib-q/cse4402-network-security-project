@@ -1,4 +1,4 @@
-"""Load and normalize domain lists (Krish).
+"""Load and normalize domain lists.
 
 - A Tranco CSV (`rank,domain`, no header) or a plain list (one domain per line).
 - Normalize to registrable domains with the ICANN section of the PSL only
@@ -21,9 +21,9 @@ class DomainEntry:
 
 def load_domains(path: str | Path) -> list[DomainEntry]:
     """Sorted by rank; in input order if the input has no ranks."""
-    raise NotImplementedError("Krish: domains.load_domains")
+    raise NotImplementedError
 
 
 def download_tranco(list_id: str, dest_dir: Path) -> Path:
     """Download the Tranco list with this ID; return the path of the CSV."""
-    raise NotImplementedError("Krish: domains.download_tranco")
+    raise NotImplementedError

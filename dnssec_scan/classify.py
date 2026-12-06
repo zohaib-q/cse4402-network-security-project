@@ -1,4 +1,4 @@
-"""Evidence -> one status + the full problem list (Krish).
+"""Evidence -> one status + the full problem list.
 
 See CLAUDE.md "Statuses" for the precedence order and decisions, and
 "Who emits which problem code" for which codes classify adds itself.
@@ -15,4 +15,4 @@ if TYPE_CHECKING:
 
 def classify(rec: "DomainRecord", reg: "AlgorithmRegistry") -> tuple[str, list[str]]:
     """Return (status, sorted list of all problems). Does not modify rec."""
-    raise NotImplementedError("Krish: classify.classify")
+    raise NotImplementedError
