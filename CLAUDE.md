@@ -11,7 +11,7 @@ and how deployment and errors differ across DNS hosting networks (ASN / AS organ
 
 This is a passion project, not a graded submission. The deliverables are the code, the full-1M results CSV, and the analysis tables and charts.
 
-**Scope: the full 1M domains (not a sample). Everything (build, test, full scan, analysis) must be done within one week, by Wed Dec 9, 2026.**
+**Scope: the full 1M domains (not a sample). Plan (revised Dec 6): code finished Sun Dec 6, testing Mon Dec 7, full run starts Tue Dec 8, everything (scan + cross-validation + analysis) done by Fri Dec 11, 2026.**
 
 ## Who owns what (read this first)
 
@@ -38,13 +38,14 @@ Then:
 | `tests/fakedns/`: simulated signed hierarchy + fake authoritative servers | `crossval.py`: DNSViz + public resolver + known domains |
 | Live test runs on Zohaib's Mac (≤ ~1k domains); fixes scanner bugs found in the EC2 runs | `check_network.py`, `AWS_SETUP.md`; **all EC2 work** (it's Krish's AWS account): launch, IPv6, setup, the 1k/10k test runs and the full 1M run, monitoring, copying results off, cleanup |
 
-Krish's `prepare_data`, `domains`, `asnmap`, `algorithms` and `check_network` don't depend on the contracts PR, so Krish starts on those immediately. `classify`, `store`, the CSV code and `analysis` start once the contracts PR is merged (target: day 1).
+The contracts are on main: `constants.py`, the `record.py` dataclasses, `tests/conftest.py` builders, and stubs (signatures + docstrings, raising `NotImplementedError`) for every Krish module. **Krish: replace the stub bodies in your files; keep the signatures.** Krish's `prepare_data`, `domains`, `asnmap`, `algorithms` and `check_network` don't depend on anything of Zohaib's.
 
 ### Git workflow
 
-- One branch and one PR per module (closely related small modules may share a PR). Name branches `zohaib/<module>` or `krish/<module>`.
-- `pytest` must pass before you open a PR. The other person reviews it, and the author merges after approval. Claude never merges.
-- `gh` is not installed on Zohaib's Mac. Push the branch and give the user the "create a pull request" link that git prints.
+- **Zohaib's session never commits, pushes or opens PRs.** It prepares the working tree, runs the tests, and stops with a list of files to stage; Zohaib runs the git commands. Shared/contract files and CLAUDE.md go straight to main; all of Zohaib's other code goes on **one branch, `zohaib-branch`**, merged through one PR.
+- Krish: one branch and one PR per module (closely related small modules may share a PR), named `krish/<module>`.
+- `pytest` must pass before a PR is opened. The other person reviews it, and the author merges after approval. Claude never merges.
+- `gh` is not installed on Zohaib's Mac.
 - Never commit `data/` (RIB dumps, ipasn.dat, as2org, IANA CSVs), `*.sqlite`, or results files. They are gitignored. The exception is `top-1m.csv`, which is committed on purpose (see Tranco below).
 
 ## Run environment
@@ -94,43 +95,46 @@ Run the other tools as `python -m dnssec_scan.<module>` (prepare_data, check_net
 
 ## Shared contracts (the interfaces between the two halves)
 
-The contracts PR turns this into code: dataclasses in `record.py`, constants in `constants.py`, and stubs with these signatures. Once it's merged, **the code is the source of truth**. Change it only through a shared-file PR, and update this section in the same PR.
+These are now code on main: dataclasses in `dnssec_scan/record.py`, constants in `dnssec_scan/constants.py`, and stubs with these signatures. **The code is the source of truth**; this is a summary. Change it only through a shared-file PR, and update this section in the same PR.
 
 ```python
-# record.py  (dataclasses: shared; CSV functions: Krish)
+# record.py  (dataclasses + to_json/from_json: shared; to_csv_row: Krish). All list/dict fields default to empty.
 @dataclass class DsInfo:        key_tag: int; algorithm: int; digest_type: int
 @dataclass class DenialInfo:    kind: str            # "NSEC" | "NSEC3"
-                                nsec3_hash_alg: int | None; iterations: int | None
-                                salt_length: int | None; opt_out: bool | None
-                                compact: bool        # NODATA-style "black lies" answer
+                                nsec3_hash_alg, iterations, salt_length: int | None; opt_out: bool | None
+                                compact: bool        # NODATA-style "black lies" / RFC 9824 answer
+                                wildcard: bool       # the NX probe was answered from a wildcard
 @dataclass class ServerResult:  # one per NS IP, filled by Zohaib's modules
-    ns_name: str; ip: str; asn: int | None; prefix: str | None; org: str | None
-    responsive: bool             # gave an authoritative answer to SOA
-    error: str | None            # "timeout" | "refused" | "servfail" | "lame" | "network" | None
+    ns_name: str; ip: str; ip_version: int (4|6); asn: int | None; prefix: str | None; org: str | None
     probed: bool                 # False when this IP wasn't probed (e.g. IPv6 with no v6 connectivity)
+    responsive: bool             # gave an authoritative answer to SOA
+    error: str | None            # constants.ServerError: timeout | refused | servfail | lame | network | badresponse
     soa_serial: int | None
     ns_set: list[str]            # the child's NS RRset as served by this IP
     has_dnskey: bool
     dnskey_fingerprint: str | None   # stable hash of the sorted DNSKEY rdata set
     chain_valid: bool | None     # None = no DS at the parent; else DS→DNSKEY→SOA/NS/A + denial all OK here
+    self_valid: bool | None      # only when there's no DS: do the records validate against the zone's own keys?
     problems: list[str]          # per-server problem codes (see the table below)
-    rrsig_algorithms: list[int]
-    dnskey_algorithms: list[int]
+    notes: list[str]             # human-readable details, e.g. "SOA RRSIG tag 1234 expired 2026-11-30"
+    rrsig_algorithms: list[int]; dnskey_algorithms: list[int]
     earliest_expiration: datetime | None
     denial: DenialInfo | None
     tcp_ok: bool | None          # None = not tested
 @dataclass class DomainRecord:
     rank: int | None; domain: str; scan_time: datetime   # one fixed timestamp per run
     parent_zone: str | None; parent_secure: bool | None
-    delegation: str              # "ok" | "nxdomain" | "no_zone_cut" | "error"
+    delegation: str              # constants.Delegation: ok | nxdomain | no_zone_cut | no_ns | error
     parent_ns: list[str]; ds: list[DsInfo]; ds_rrsig_valid: bool | None
-    ttls: dict[str, int]         # keys "NS", "DNSKEY", "DS"
+    ttls: dict[str, int]         # keys "NS" (child's authoritative NS TTL), "DNSKEY", "DS"
     servers: list[ServerResult]
     domain_problems: list[str]   # from delegation/dnssec at the domain level (e.g. ds_rrsig_invalid, nxdomain)
     status: str | None = None    # set by classify
-    problems: list[str] = []     # set by classify: final sorted union of all problems
+    problems: list[str]          # set by classify: final sorted union of all problems
     error: str | None = None     # unexpected exception text, if any
+    query_count: int = 0
 CSV_HEADER: list[str];  def to_csv_row(rec: DomainRecord, algs: AlgorithmRegistry) -> list[str]
+# constants.CHAIN_BREAKING_PROBLEMS: the per-server codes that make chain_valid False
 
 # domains.py (Krish)
 @dataclass class DomainEntry: rank: int | None; domain: str
@@ -156,7 +160,7 @@ def classify(rec: DomainRecord, reg: AlgorithmRegistry) -> tuple[str, list[str]]
 class Store:
     def __init__(self, path: Path); def set_meta(self, key: str, value: str); def get_meta(self, key: str) -> str | None
     def done_domains(self) -> set[str]; def save(self, rec: DomainRecord)   # upsert; full record as JSON + key columns
-    def iter_records(self) -> Iterator[DomainRecord]; def export_csv(self, out: Path, algs: AlgorithmRegistry)
+    def iter_records(self) -> Iterator[DomainRecord]; def export_csv(self, out: Path, algs: AlgorithmRegistry); def close(self)
 
 # scan.py (Zohaib)
 async def scan_domain(entry: DomainEntry, ctx: ScanContext) -> DomainRecord   # evidence only; classify is applied by the caller
@@ -167,8 +171,8 @@ async def scan_all(entries, ctx, store: Store) -> None                         #
 
 | Emitted by | Codes |
 |---|---|
-| dnssec.py / denial.py, per server (`ServerResult.problems`) | rrsig_expired, rrsig_not_yet_valid, rrsig_invalid, rrsig_missing, ds_no_matching_key, dnskey_missing, dnskey_not_signed_by_ds_key, denial_missing, denial_invalid |
-| delegation.py / dnssec.py, per domain (`DomainRecord.domain_problems`) | nxdomain, no_zone_cut, ds_rrsig_invalid |
+| dnssec.py / denial.py, per server (`ServerResult.problems`) | rrsig_expired, rrsig_not_yet_valid, rrsig_invalid, rrsig_missing, ds_no_matching_key, dnskey_missing, dnskey_not_signed_by_ds_key, denial_missing, denial_invalid, unsupported_algorithm |
+| delegation.py / dnssec.py, per domain (`DomainRecord.domain_problems`) | nxdomain, no_zone_cut, ds_rrsig_invalid, parent_chain_invalid |
 | classify.py, across servers | ns_unreachable, lame_delegation, ns_inconsistent, ns_rrset_mismatch, soa_serial_mismatch, ns_parent_child_mismatch, tcp_unsupported, plus `algorithm_problems()` (deprecated_algorithm, deprecated_digest, nsec3_params_not_recommended) |
 
 ## Per-domain pipeline
@@ -182,15 +186,17 @@ async def scan_all(entries, ctx, store: Store) -> None                         #
 
 ## dnspython gotchas
 
-- `dns.dnssec.default_policy` is the **RFC 9904 policy and rejects SHA-1 algorithms**. Pass `policy=dns.dnssec.allow_all_policy` to `validate_rrsig`/`make_ds` (with `validating=True`) so RSASHA1 zones validate, and flag them separately.
-- Keep expired signatures separate from bad crypto: check inception/expiration yourself, then verify the crypto with `now` set inside the signature window.
+- (Verified on dnspython 2.9.2.) `dns.dnssec.default_policy` refuses to **validate** RSAMD5 (1), DSA (3) and DSA-NSEC3-SHA1 (6), and refuses to **create** SHA-1/GOST DS. It does validate RSASHA1 and SHA-1 DS. Always pass `policy=dns.dnssec.allow_all_policy` to `validate_rrsig`/`make_ds` (with `validating=True`) and flag deprecated algorithms separately.
+- `cryptography` warns that DSA is deprecated and may drop it; GOST (12) isn't supported at all. Zones that use only such algorithms get `unsupported_algorithm` (validators treat them as unsigned).
+- Keep expired signatures separate from bad crypto: check inception/expiration yourself, then verify the crypto with `now` set inside the signature window. (`validate_rrsig` raises `ValidationFailure("expired")` otherwise.)
+- **`dns.dnssec.sign_zone` cannot build NSEC3 zones in 2.9.2** ("Signing with NSEC3 not yet implemented"). `tests/fakedns/` has its own signer that builds NSEC and NSEC3 chains with `dns.dnssec.sign` and `nsec3_hash`.
+- Records from `zone.find_rrset()` have relative names: pass `origin=` to `validate_rrsig`.
 - Handle **compact denial / "black lies"** (Cloudflare, NS1 and others). The NX probe returns NOERROR/NODATA with an NSEC owned by the qname, whose type bitmap lacks the queried type. That is a valid proof, not an error. Accept both NXDOMAIN and NODATA proofs (NSEC or NSEC3).
 - Handle NSEC wrap-around (the last NSEC's next name is the apex), and compare NSEC3 hashes in base32hex order.
-- `dns.dnssec.sign_zone(..., nsec3=NSEC3PARAM)` can build signed test zones.
 
 ## Statuses (PDF wording + one addition), in precedence order
 
-1. `unreachable` (**added**): the domain doesn't exist at the parent (NXDOMAIN), isn't its own zone (no zone cut), has no NS, or no NS IP answers (timeouts, REFUSED, lame)
+1. `unreachable` (**added**): `delegation` is not `ok` (NXDOMAIN at the parent, no zone cut, no usable NS, or no parent server answered), or no probed NS IP is responsive (timeouts, REFUSED, lame)
 2. `parent unsigned`: the parent zone isn't secure from the root
 3. `unsigned`: no DS and no DNSKEY on any server
 4. `signed but not anchored`: DNSKEY present, no DS at the parent
@@ -206,8 +212,10 @@ Decisions:
 - Servers returning different NS RRsets → `ns_rrset_mismatch` problem only. `ns_inconsistent` is reserved for disagreements that change validation, and it always comes with the `inconsistent` status.
 - Unresponsive servers among responsive ones → `ns_unreachable` problem; the status comes from the responsive servers.
 - IPv6 NS addresses are always listed. They are probed only when the machine has IPv6 (`probed=False` otherwise, and they don't count toward `ns_unreachable`).
+- A DS whose algorithms are all unsupported (e.g. GOST) → `unsupported_algorithm`, and validators treat the zone as unsigned, so it is never `broken` for that reason (`chain_valid=None`).
+- The parent zone's own chain from the root fails → `parent_chain_invalid` (domain problem) and `parent_secure=False`, so the status is `parent unsigned`.
 
-Problem codes (semicolon-separated): rrsig_expired, rrsig_not_yet_valid, rrsig_invalid, rrsig_missing, ds_no_matching_key, ds_rrsig_invalid, dnskey_missing, dnskey_not_signed_by_ds_key, denial_missing, denial_invalid, deprecated_algorithm, deprecated_digest, nsec3_params_not_recommended, ns_inconsistent, ns_rrset_mismatch, soa_serial_mismatch, ns_parent_child_mismatch, ns_unreachable, lame_delegation, tcp_unsupported, nxdomain, no_zone_cut. Extend the list as needed (through `constants.py`), but keep codes snake_case.
+Problem codes (semicolon-separated): rrsig_expired, rrsig_not_yet_valid, rrsig_invalid, rrsig_missing, ds_no_matching_key, ds_rrsig_invalid, dnskey_missing, dnskey_not_signed_by_ds_key, denial_missing, denial_invalid, unsupported_algorithm, deprecated_algorithm, deprecated_digest, nsec3_params_not_recommended, ns_inconsistent, ns_rrset_mismatch, soa_serial_mismatch, ns_parent_child_mismatch, ns_unreachable, lame_delegation, tcp_unsupported, nxdomain, no_zone_cut, parent_chain_invalid. Extend the list as needed (through `constants.py`), but keep codes snake_case.
 
 ## Output CSV (PDF format + TCP column; one row per domain)
 
@@ -244,14 +252,15 @@ Also store the full per-domain record as JSON in SQLite, for analysis.
 - About 25–40M queries in total. Target ~250+ qps, with per-NS-IP limits (~20 qps per IP, configurable).
 - The full 1M should take ~1–2 days. SQLite resume makes it safe to stop and restart.
 
+Revised Dec 6 (the original Dec 3–9 plan slipped by three days):
+
 | Day | Zohaib | Krish |
 |---|---|---|
-| 1 Thu Dec 3 | Contracts PR (merge ASAP), query.py | prepare_data, domains, algorithms |
-| 2 Fri Dec 4 | delegation, dnssec, denial, tests/fakedns | asnmap, classify, record CSV, store |
-| 3 Sat Dec 5 | tcp, scan.py, main.py, live ≤1k run on the Mac | check_network, AWS_SETUP, launch EC2 (IPv6 on), prepare_data on EC2, analysis |
-| 4–5 Sun–Mon | Fix whatever the EC2 test runs turn up; watch the full run's logs | 1k + 10k test runs on EC2 → start the full 1M in tmux; crossval; analysis on partial results |
-| 6 Tue Dec 8 | Cross-validation + final analysis (together) | |
-| 7 Wed Dec 9 | Buffer | Copy results off EC2, then terminate the instance and delete its disk |
+| Sun Dec 6 | Contracts on main; then all scanner code + unit tests on `zohaib-branch` | All Krish modules (start with prepare_data, domains, algorithms, classify, store, record CSV) |
+| Mon Dec 7 | Testing: full test suite, live ≤1k run on the Mac, fix bugs, merge `zohaib-branch` | Finish modules + tests; launch EC2 (IPv6 on), check_network, prepare_data on EC2 |
+| Tue Dec 8 | Watch the 1k/10k logs, fix what they find | 1k + 10k test runs on EC2 → start the full 1M in tmux |
+| Wed–Thu Dec 9–10 | Watch the full run; crossval + analysis on partial results | Monitor the run; crossval; analysis |
+| Fri Dec 11 | Final cross-validation + analysis (together) | Copy results off EC2, then terminate the instance and delete its disk |
 
 ## Tranco list
 

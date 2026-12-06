@@ -1,8 +1,8 @@
 import logging
 from pathlib import Path
-from types import SimpleNamespace as NS
 
 import pytest
+from conftest import make_denial, make_domain_record, make_ds, make_server_result
 
 from dnssec_scan.algorithms import (
     DIGEST_FILE,
@@ -89,21 +89,20 @@ def test_files_directly_in_data_dir(tmp_path):
 # --- algorithm_problems on hand-built records -----------------------------
 
 def server(rrsig=(), dnskey=(), denial=None):
-    return NS(rrsig_algorithms=list(rrsig), dnskey_algorithms=list(dnskey), denial=denial)
+    return make_server_result(rrsig_algorithms=list(rrsig), dnskey_algorithms=list(dnskey),
+                              denial=denial, has_dnskey=bool(dnskey))
 
 
 def nsec3(iterations=0, salt_length=0, hash_alg=1):
-    return NS(kind="NSEC3", nsec3_hash_alg=hash_alg, iterations=iterations,
-              salt_length=salt_length, opt_out=False, compact=False)
+    return make_denial("NSEC3", nsec3_hash_alg=hash_alg, iterations=iterations,
+                       salt_length=salt_length)
 
 
-NSEC = NS(kind="NSEC", nsec3_hash_alg=None, iterations=None, salt_length=None,
-          opt_out=None, compact=False)
+NSEC = make_denial("NSEC")
 
 
 def record(servers=(), digests=()):
-    return NS(servers=list(servers),
-              ds=[NS(key_tag=1, algorithm=13, digest_type=d) for d in digests])
+    return make_domain_record(servers=list(servers), ds=[make_ds(digest_type=d) for d in digests])
 
 
 def test_unsigned_has_no_problems(reg):

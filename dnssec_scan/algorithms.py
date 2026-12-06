@@ -22,7 +22,12 @@ import logging
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterable
+from typing import TYPE_CHECKING, Callable, Iterable
+
+from .constants import Problem
+
+if TYPE_CHECKING:
+    from .record import DenialInfo, DomainRecord
 
 log = logging.getLogger(__name__)
 
@@ -30,11 +35,6 @@ SIG_ALG_FILE = "dns-sec-alg-numbers-1.csv"
 DIGEST_FILE = "ds-rr-types-1.csv"
 NSEC3_HASH_FILE = "dnssec-nsec3-parameters-3.csv"
 IANA_SUBDIR = "iana"
-
-# Problem codes (mirror dnssec_scan/constants.py once the contracts PR lands).
-DEPRECATED_ALGORITHM = "deprecated_algorithm"
-DEPRECATED_DIGEST = "deprecated_digest"
-NSEC3_PARAMS_NOT_RECOMMENDED = "nsec3_params_not_recommended"
 
 # Embedded fallback: number -> (name, deprecated). Unlisted numbers are unknown.
 _EMBEDDED_SIG: dict[int, tuple[str, bool]] = {
@@ -134,7 +134,7 @@ class AlgorithmRegistry:
         def find(name: str) -> Path | None:
             return next((d / name for d in candidates if (d / name).is_file()), None)
 
-        try_specs: list[tuple[str, Any]] = [
+        try_specs: list[tuple[str, Callable[[Path], None]]] = [
             (SIG_ALG_FILE, lambda p: setattr(
                 reg, "sig", _parse_registry(p, "number", ("mnemonic",), "use for dnssec signing"))),
             (DIGEST_FILE, lambda p: setattr(
@@ -173,9 +173,9 @@ class AlgorithmRegistry:
         return self.digest.get(n, ("", False))[1]
 
 
-# --- helpers over a DomainRecord (duck-typed until the contracts PR lands) ---
+# --- helpers over a DomainRecord ---------------------------------------------
 
-def used_sig_algorithms(rec: Any) -> list[int]:
+def used_sig_algorithms(rec: "DomainRecord") -> list[int]:
     """Signature algorithms seen in DNSKEYs and served RRSIGs on any server."""
     algs: set[int] = set()
     for s in rec.servers:
@@ -184,31 +184,31 @@ def used_sig_algorithms(rec: Any) -> list[int]:
     return sorted(algs)
 
 
-def used_digest_types(rec: Any) -> list[int]:
+def used_digest_types(rec: "DomainRecord") -> list[int]:
     return sorted({ds.digest_type for ds in rec.ds})
 
 
-def _denials(rec: Any) -> Iterable[Any]:
+def _denials(rec: "DomainRecord") -> Iterable["DenialInfo"]:
     return (s.denial for s in rec.servers if s.denial is not None)
 
 
-def used_nsec3_hash_algorithms(rec: Any) -> list[int]:
+def used_nsec3_hash_algorithms(rec: "DomainRecord") -> list[int]:
     return sorted({
         d.nsec3_hash_alg for d in _denials(rec)
         if d.kind == "NSEC3" and d.nsec3_hash_alg is not None
     })
 
 
-def algorithm_problems(rec: Any, reg: AlgorithmRegistry) -> list[str]:
-    """deprecated_algorithm, deprecated_digest, nsec3_params_not_recommended."""
+def algorithm_problems(rec: "DomainRecord", reg: AlgorithmRegistry) -> list[str]:
+    """deprecated_algorithm, deprecated_digest and nsec3_params_not_recommended."""
     problems: set[str] = set()
     if any(reg.is_deprecated_sig_alg(a) for a in used_sig_algorithms(rec)):
-        problems.add(DEPRECATED_ALGORITHM)
+        problems.add(Problem.DEPRECATED_ALGORITHM)
     if any(reg.is_deprecated_digest(d) for d in used_digest_types(rec)):
-        problems.add(DEPRECATED_DIGEST)
+        problems.add(Problem.DEPRECATED_DIGEST)
     for d in _denials(rec):
         # RFC 9276: iterations MUST be 0 and the salt SHOULD be empty.
         if d.kind == "NSEC3" and ((d.iterations or 0) > 0 or (d.salt_length or 0) > 0):
-            problems.add(NSEC3_PARAMS_NOT_RECOMMENDED)
+            problems.add(Problem.NSEC3_PARAMS_NOT_RECOMMENDED)
             break
     return sorted(problems)
