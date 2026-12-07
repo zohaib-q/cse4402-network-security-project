@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 
 import dns.edns
 import dns.exception
@@ -220,6 +221,52 @@ def test_network_errors_are_final(exc):
     eng, _, sleep = make_engine(t)
     res = run(eng.query("example.com", "A", "192.0.2.53"))
     assert res.error == "network" and res.attempts == 1 and sleep.delays == []
+
+
+def test_unreachable_network_is_final():
+    t = ScriptedTransport(udp=[OSError(errno.ENETUNREACH, "Network is unreachable")])
+    eng, _, sleep = make_engine(t)
+    res = run(eng.query("example.com", "A", "192.0.2.53"))
+    assert res.error == "network" and res.attempts == 1 and sleep.delays == []
+
+
+LOCAL_ERRORS = [OSError(errno.ENETDOWN, "Network is down"), OSError(errno.ENOBUFS, "No buffer space"),
+                OSError(errno.EADDRNOTAVAIL, "Can't assign requested address"),
+                OSError(errno.EMFILE, "Too many open files"), OSError(errno.ENFILE, "File table overflow"),
+                ConnectionResetError("Connection lost")]
+
+
+@pytest.mark.parametrize("exc", LOCAL_ERRORS)
+def test_local_and_reset_errors_are_retried(exc):
+    t = ScriptedTransport(udp=[exc, OK])
+    eng, _, sleep = make_engine(t)
+    res = run(eng.query("example.com", "A", "192.0.2.53"))
+    assert res.ok and res.attempts == 2 and sleep.delays == [0.5]
+    assert eng.stats["network_retried"] == 1
+
+
+@pytest.mark.parametrize("exc", LOCAL_ERRORS)
+def test_local_errors_over_tcp_are_retried(exc):
+    """The case behind false tcp_unsupported: macOS reports "Network is down" for a moment."""
+    t = ScriptedTransport(tcp=[exc, OK])
+    eng, _, _ = make_engine(t)
+    res = run(eng.query("example.com", "SOA", "192.0.2.53", tcp=True))
+    assert res.ok and res.used_tcp and res.attempts == 2
+
+
+def test_local_errors_give_up_after_the_retries_without_marking_the_ip_dead():
+    t = ScriptedTransport(udp=[OSError(errno.ENETDOWN, "Network is down")])
+    eng, _, sleep = make_engine(t, retries=2, dead_after=1)
+    res = run(eng.query("example.com", "A", "192.0.2.53"))
+    assert res.error == "network" and res.attempts == 3 and len(sleep.delays) == 2
+    assert not eng.is_dead("192.0.2.53") and eng.stats["dead_marked"] == 0
+
+
+def test_truncated_then_tcp_reset_retries_the_whole_try():
+    t = ScriptedTransport(udp=[lambda m: answer(m, tc=True)], tcp=[ConnectionResetError(), OK])
+    eng, _, _ = make_engine(t)
+    res = run(eng.query("example.com", "A", "192.0.2.53"))
+    assert res.ok and res.used_tcp and res.attempts == 2 and len(t.tcp_msgs) == 2
 
 
 @pytest.mark.parametrize(

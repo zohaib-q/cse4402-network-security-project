@@ -20,6 +20,7 @@ data/
 *.db
 results*.csv
 analysis_out/
+analysis-*/
 crossval_out/
 crossval-*/
 logs/

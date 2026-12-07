@@ -8,7 +8,9 @@ Politeness and robustness:
   aren't hammered no matter how many domains they host.
 - A global semaphore caps queries in flight.
 - Timeouts are retried with exponential backoff and jitter; SERVFAIL is retried once;
-  REFUSED, NXDOMAIN and malformed replies are final.
+  REFUSED, NXDOMAIN and malformed replies are final. Network errors from this
+  machine (LOCAL_ERRNOS) and reset connections are retried like timeouts; a
+  refused connection is final.
 - A truncated (TC) UDP reply is retried over TCP.
 - Servers that reply FORMERR/NOTIMP to EDNS are retried once without EDNS.
 - After `dead_after` timeouts in a row, an IP is skipped for `dead_cooldown`
@@ -19,6 +21,7 @@ Politeness and robustness:
 from __future__ import annotations
 
 import asyncio
+import errno
 import random
 import time
 from collections import Counter
@@ -37,6 +40,13 @@ import dns.rdatatype
 from .constants import ServerError
 
 EDNS_PAYLOAD = 1232
+
+# OSErrors that say nothing about the server: this machine's network blinked
+# (macOS reports "Network is down" for a moment), or it ran out of buffers, local
+# ports or file handles. They are retried like timeouts. A refused connection is
+# the server's answer and stays final.
+LOCAL_ERRNOS = frozenset({errno.ENETDOWN, errno.ENOBUFS, errno.EADDRNOTAVAIL, errno.EMFILE, errno.ENFILE})
+_RETRY = "retry"  # internal: an error worth another try that doesn't mean the server is down
 
 
 class Transport(Protocol):
@@ -226,7 +236,13 @@ class QueryEngine:
                     continue
                 res.error = err
                 return res
-            if err is not None:  # network error or malformed reply: retrying won't help
+            if err == _RETRY:  # a local network error or a reset connection
+                if attempt <= self.retries:
+                    await self._backoff(attempt)
+                    continue
+                res.error = ServerError.NETWORK
+                return res
+            if err is not None:  # refused, unreachable or malformed reply: retrying won't help
                 self._note_reply(ip)
                 res.error = err
                 return res
@@ -289,8 +305,11 @@ class QueryEngine:
         except (dns.exception.Timeout, asyncio.TimeoutError, TimeoutError):
             self.stats["timeouts"] += 1
             return None, ServerError.TIMEOUT, used_tcp
-        except OSError:
+        except OSError as exc:
             self.stats["network_errors"] += 1
+            if isinstance(exc, ConnectionResetError) or exc.errno in LOCAL_ERRNOS:
+                self.stats["network_retried"] += 1
+                return None, _RETRY, used_tcp
             return None, ServerError.NETWORK, used_tcp
         except (dns.exception.DNSException, ValueError, EOFError):
             self.stats["bad_responses"] += 1

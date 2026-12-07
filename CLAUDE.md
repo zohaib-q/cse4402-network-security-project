@@ -200,6 +200,7 @@ Scanner behavior worth knowing when reading results:
 - Each distinct NS IP is probed once per domain; NS names sharing an IP each get a `ServerResult` with the same evidence.
 - SOA over TCP: once an IP has answered over TCP, later domains on it reuse that success (`tcp.TcpCache`). One TCP connection per domain to a shared provider IP trips its connection limits and reported false `tcp_unsupported` (Cloudflare, Route 53). Failures are never reused.
 - The defaults (50 domains at once, 128 queries in flight, 5 s timeout) come from the Dec 7 1k runs on the Mac: at 200/512/3 s, 9% of NS IPs timed out and 41% of domains got `tcp_unsupported`; at the defaults, 0.2% and 4%.
+- Network errors from this machine (`query.LOCAL_ERRNOS`: network down, no buffers, no local port, too many open files) and reset connections are retried like timeouts and never mark an IP dead. On the Mac, "Network is down" blips were recorded as false `tcp_unsupported`. A refused connection is final.
 - Only UDP timeouts count toward the engine's dead-IP shortcut (6 in a row → skipped for 5 min). Servers that drop TCP stay reachable over UDP.
 - `responsive` = an authoritative SOA answer (NOERROR + AA + the SOA). A non-authoritative reply is `error=lame`.
 
