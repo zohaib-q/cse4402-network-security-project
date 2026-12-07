@@ -172,6 +172,8 @@ def test_record_round_trips_through_json(all_records):
     ("compact.test", "NSEC", None, None, None, True, False),
     ("wildcard.test", "NSEC", None, None, None, False, True),
     ("wildcard3.test", "NSEC3", False, 0, 0, False, True),
+    ("wildcname.test", "NSEC", None, None, None, False, True),
+    ("wildcname3.test", "NSEC3", False, 0, 0, False, True),
 ])
 def test_denial_details(all_records, domain, kind, opt_out, iterations, salt_length, compact, wildcard):
     for s in all_records[domain].servers:
@@ -206,6 +208,43 @@ def test_one_server_down(all_records):
     s0, s1 = all_records["onedown.test"].servers
     assert s0.responsive and s0.chain_valid is True
     assert not s1.responsive and s1.error == ServerError.TIMEOUT
+
+
+def test_dnskey_timeout_is_unreachable_not_missing_keys(all_records):
+    s0, s1 = all_records["keytimeout.test"].servers
+    assert s0.responsive and s0.chain_valid is True
+    assert not s1.responsive and s1.error == ServerError.TIMEOUT and s1.chain_valid is None
+    assert Problem.DNSKEY_MISSING not in s1.problems
+    assert any("DNSKEY query failed" in n for n in s1.notes)
+
+
+def test_synthesized_cname_at_the_probe_name_is_checked_not_denied(all_records):
+    for s in all_records["synthcname.test"].servers:
+        assert s.chain_valid is True and s.denial is None and not s.problems
+
+
+def test_bad_signature_on_a_synthesized_cname_is_reported(world):
+    from dnssec_scan.denial import check_nonexistent
+    import dns.message
+    import dns.rrset
+    z = world.zone("synthcname.test")
+    qname = N("nx-probe0123.synthcname.test.")
+    msg = dns.message.make_response(dns.message.make_query(qname, "A"))
+    rr = dns.rrset.from_text(qname, 300, "IN", "CNAME", "target.example.")
+    msg.answer.append(rr)
+    msg.answer.append(z.sign_rrset(rr, store=False))
+    good = check_nonexistent(msg, qname, z.origin, z.get(z.origin, dns.rdatatype.DNSKEY), SCAN_TIME)
+    assert good.ok and not good.problems
+    msg.answer[0] = dns.rrset.from_text(qname, 300, "IN", "CNAME", "evil.example.")
+    bad = check_nonexistent(msg, qname, z.origin, z.get(z.origin, dns.rdatatype.DNSKEY), SCAN_TIME)
+    assert not bad.ok and Problem.RRSIG_INVALID in bad.problems
+
+
+def test_zone_on_its_parents_servers_is_a_cut(all_records):
+    rec = all_records["agency.gov.test"]
+    assert rec.parent_zone == "gov.test" and rec.ds_rrsig_valid is True and rec.parent_secure
+    rec = all_records["samehost.test"]
+    assert rec.delegation == Delegation.OK and rec.parent_zone == "test" and rec.ds
 
 
 @pytest.mark.parametrize("domain,expected", [("notcp.test", [False, False]), ("partialtcp.test", [True, False]),

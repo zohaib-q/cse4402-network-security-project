@@ -284,7 +284,7 @@ def test_fake_recursive_resolves_ns_names(world):
 def test_every_scenario_domain_has_an_expectation(world):
     domain_specs = {o.rstrip(".") for o, s in world.specs.items()
                     if s.parent is not None and o not in ("test.", "example.", "unsig.", "brokentld.",
-                                                          "co.test.", "provider.test.")}
+                                                          "co.test.", "provider.test.", "gov.test.")}
     assert domain_specs <= set(world.expect)
     assert len(world.expect) >= 45
 

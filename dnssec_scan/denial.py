@@ -193,7 +193,8 @@ def check_nonexistent(msg: dns.message.Message, qname: Name, zone: Name, keys, n
     recs = _collect(msg, zone, keys, now, res)
     rcode = msg.rcode()
 
-    answer = find_rrset(msg, "answer", qname, qtype)
+    # A positive answer, often a CNAME (a wildcard CNAME, or one an online signer made up).
+    answer = find_rrset(msg, "answer", qname, qtype) or find_rrset(msg, "answer", qname, T.CNAME)
     if answer is not None and rcode == dns.rcode.NOERROR:
         return _check_wildcard_answer(msg, answer, qname, zone, keys, now, res, recs)
 
@@ -334,9 +335,18 @@ def _check_wildcard_answer(msg, answer, qname, zone, keys, now, res: DenialResul
     sigs = rrsigs_for(msg, "answer", qname, answer.rdtype)
     labels = min((s.labels for s in sigs), default=len(qname) - 1)
     if labels >= len(qname) - 1:
-        # A real record at the probe name: there is nothing to deny.
+        # A record at the probe name itself (online signers make one up for any name):
+        # there is nothing to deny, but its signature must still verify.
         res.notes.append(f"{qname}: the probe name exists")
-        res.ok = True
+        check = verify_rrset(answer, sigs, keys, zone, now, f"{qname} {T.to_text(answer.rdtype)}")
+        res.algorithms |= check.algorithms
+        if check.earliest_expiration and (res.earliest_expiration is None
+                                          or check.earliest_expiration < res.earliest_expiration):
+            res.earliest_expiration = check.earliest_expiration
+        if not check.valid and not check.unsupported:
+            res.problems = sorted(check.problems)
+            res.notes.extend(check.notes)
+        res.ok = not res.problems
         return res
     check = verify_rrset(answer, sigs, keys, zone, now, f"{qname} (wildcard)")
     res.algorithms |= check.algorithms

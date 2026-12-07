@@ -300,9 +300,9 @@ class DelegationResolver:
         msg = res.response
         if msg.rcode() == dns.rcode.NXDOMAIN:
             return None, Deleg.NXDOMAIN
-        ns = D.find_rrset(msg, "authority", name, T.NS)
-        if ns is None or msg.flags & dns.flags.AA:
-            # An authoritative answer (or a referral elsewhere): no cut at this name.
+        ns = _cut_ns(msg, name)
+        if ns is None:
+            # No NS at this name (or a referral elsewhere): no cut here.
             self.not_cut.add(name)
             return None, Deleg.OK
         child = await self._make_zone(name, ns, msg)
@@ -363,8 +363,8 @@ class DelegationResolver:
             info.status = Deleg.NXDOMAIN
             info.problems.append(Problem.NXDOMAIN)
             return info
-        ns = D.find_rrset(msg, "authority", domain, T.NS)
-        if ns is None or msg.flags & dns.flags.AA:
+        ns = _cut_ns(msg, domain)
+        if ns is None:
             info.status = Deleg.NO_ZONE_CUT
             info.problems.append(Problem.NO_ZONE_CUT)
             return info
@@ -415,6 +415,19 @@ def _usable(msg: dns.message.Message, zone: Name, qname: Name) -> bool:
         rr.rdtype == T.NS and rr.name != zone and rr.name.is_subdomain(zone) and qname.is_subdomain(rr.name)
         for rr in msg.authority
     )
+
+
+def _cut_ns(msg: dns.message.Message, name: Name) -> dns.rrset.RRset | None:
+    """The NS RRset showing `name` is a zone cut in a reply from the parent's servers, or None.
+
+    Normally that is a referral (no AA, NS in the authority section). But when the parent's
+    servers also serve the child zone (gov.br on the br servers), they answer from the child:
+    AA with the NS RRset in the answer section. NS records only exist at a zone apex or a
+    cut, so that is a cut too.
+    """
+    if msg.flags & dns.flags.AA:
+        return D.find_rrset(msg, "answer", name, T.NS)
+    return D.find_rrset(msg, "authority", name, T.NS)
 
 
 def _glue(msg: dns.message.Message, names: list[Name]) -> dict[Name, list[str]]:

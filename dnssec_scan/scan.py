@@ -129,6 +129,13 @@ async def _probe_basic(ctx: ScanContext, zone: Name, ip: str) -> _Probe:
     if ctx.config.tcp:
         jobs.append(check_tcp(eng, zone, ip))
     done = await asyncio.gather(*jobs)
+    if done[0].error in (ServerError.TIMEOUT, ServerError.NETWORK):
+        # No reply says nothing about the keys; judging this server as "no DNSKEY" would
+        # make a healthy signed zone look broken or inconsistent. Count it as unreachable.
+        p.queries += done[0].sent + done[1].sent + (done[2].queries if ctx.config.tcp else 0)
+        p.responsive, p.error = False, done[0].error
+        p.notes.append(f"{ip}: DNSKEY query failed ({done[0].error})")
+        return p
     p.responses.dnskey = _reply(done[0], p)
     p.responses.ns = _reply(done[1], p)
     if ctx.config.tcp:

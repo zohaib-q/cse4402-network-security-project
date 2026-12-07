@@ -26,12 +26,17 @@ class FakeAuthServer:
     tcp: False makes TCP connections fail (connection refused).
     compact: answer nonexistent names with NODATA + an on-the-fly NSEC at the qname
              (RFC 9824 compact denial / "black lies").
+    synth_cname: answer every nonexistent name with this CNAME target, owned by and
+             signed at the qname itself, like online signers (live.com, Route 53).
+    drop_qtypes: query types this server never answers (they time out).
     """
 
     zones: list[Zone] = field(default_factory=list)
     mode: str = "ok"
     tcp: bool = True
     compact: bool = False
+    synth_cname: str | None = None
+    drop_qtypes: frozenset[str] = frozenset()
     udp_limit: int | None = None  # force truncation above this many bytes
     queries: list[tuple[str, str, str]] = field(default_factory=list)  # (proto, qname, qtype)
 
@@ -55,7 +60,7 @@ class FakeAuthServer:
         """Return the reply, or None for "no reply" (timeout)."""
         q = query.question[0]
         self.queries.append((proto, q.name.to_text(), T.to_text(q.rdtype)))
-        if self.mode == "timeout":
+        if self.mode == "timeout" or T.to_text(q.rdtype) in self.drop_qtypes:
             return None
         resp = dns.message.make_response(query)
         resp.flags &= ~dns.flags.AA
@@ -74,13 +79,15 @@ class FakeAuthServer:
             resp.authority.append(dns.rrset.from_text(".", 3600, "IN", "NS", "a.root-servers.test."))
             return resp
         do = bool(query.ednsflags & dns.flags.DO) and zone.signed
-        Answerer(zone, q.name, q.rdtype, do, self.compact).fill(resp)
+        Answerer(zone, q.name, q.rdtype, do, self.compact, self.synth_cname).fill(resp)
         return resp
 
 
 class Answerer:
-    def __init__(self, zone: Zone, qname: Name, qtype: int, do: bool, compact: bool) -> None:
+    def __init__(self, zone: Zone, qname: Name, qtype: int, do: bool, compact: bool,
+                 synth_cname: str | None = None) -> None:
         self.z, self.qname, self.qtype, self.do, self.compact = zone, qname, qtype, do, compact
+        self.synth_cname = synth_cname
         self._wild_owner: Name | None = None
 
     # ---- helpers -------------------------------------------------------------------
@@ -145,6 +152,8 @@ class Answerer:
         wildcard = dns.name.Name((b"*",) + ce.labels)
         if wildcard in z.authoritative_names():
             return self._wildcard(resp, ce, wildcard)
+        if self.synth_cname and z.signed:
+            return self._synth_cname(resp)
         if self.compact and z.signed:
             return self._compact(resp)
         return self._nxdomain(resp, ce, wildcard)
@@ -211,7 +220,7 @@ class Answerer:
 
     def _wildcard(self, resp, ce: Name, wildcard: Name) -> None:
         z = self.z
-        rrset = z.get(wildcard, self.qtype)
+        rrset = z.get(wildcard, self.qtype) or z.get(wildcard, T.CNAME)
         if rrset is None:  # wildcard NODATA
             self._soa(resp)
             if z.denial == "nsec":
@@ -231,6 +240,14 @@ class Answerer:
         else:
             next_closer = dns.name.Name(self.qname.labels[-(len(ce.labels) + 1):])
             self._add_denial(resp.authority, z.nsec3_covering(next_closer))
+
+    def _synth_cname(self, resp) -> None:
+        """NOERROR + a CNAME at the qname, signed on the fly (RRSIG labels = the qname's)."""
+        z = self.z
+        rr = dns.rrset.from_text(self.qname, z.ttl, "IN", "CNAME", self.synth_cname)
+        resp.answer.append(rr)
+        if self.do:
+            resp.answer.append(z.sign_rrset(rr, store=False))
 
     def _compact(self, resp) -> None:
         """NOERROR + NSEC owned by the qname, signed on the fly (RFC 9824)."""
