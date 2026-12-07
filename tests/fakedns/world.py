@@ -311,6 +311,18 @@ def build_world(scan_time: datetime) -> World:
     w.domain("v6only.test", Expect(S.UNREACHABLE, note="IPv6 off; secure with IPv6 on"),
              ns={"ns1.v6only.test.": ["fd00:4::1"]})
     w.domain("nsec.example", sec, parent="example.")
+    # The NX probe answered with a CNAME: from a wildcard (pki.goog, qualtrics.com) or
+    # synthesized and signed at the probe name itself (live.com, jamfcloud.com).
+    w.domain("wildcname.test", sec, extra=lambda z: z.add("*", "CNAME", "target.example."))
+    w.domain("wildcname3.test", sec, denial="nsec3", extra=lambda z: z.add("*", "CNAME", "target.example."))
+    w.domain("synthcname.test", sec, server_opts={0: {"synth_cname": "target.example."},
+                                                   1: {"synth_cname": "target.example."}})
+    # A zone served by its parent's own servers answers NS authoritatively instead of
+    # with a referral (gov.br on the br servers): still a zone cut.
+    nic = {"ns1.nic.test.": ["10.1.0.1"], "ns2.nic.test.": ["10.1.0.2"]}
+    w.add_zone("gov.test.", "test.", nic)
+    w.domain("agency.gov.test", sec, parent="gov.test.")
+    w.domain("samehost.test", sec, ns=nic)
 
     # ---- informational problems: status stays secure ----
     w.domain("rsasha1.test", Expect(S.SECURE, frozenset({P.DEPRECATED_ALGORITHM})), alg=Algorithm.RSASHA1, bits=1024)
@@ -326,6 +338,10 @@ def build_world(scan_time: datetime) -> World:
     w.domain("nsrrset.test", Expect(S.SECURE, frozenset({P.NS_RRSET_MISMATCH, P.NS_PARENT_CHILD_MISMATCH})),
              variants={1: lambda w_, z: (z.add(z.origin, "NS", "ns9.elsewhere.example."), z)[1]})
     w.domain("onedown.test", Expect(S.SECURE, frozenset({P.NS_UNREACHABLE})), server_opts={1: {"mode": "timeout"}})
+    # A DNSKEY query that times out says nothing about the keys: that server is
+    # unreachable, not missing its DNSKEYs (cloudflare.com under load).
+    w.domain("keytimeout.test", Expect(S.SECURE, frozenset({P.NS_UNREACHABLE})),
+             server_opts={1: {"drop_qtypes": frozenset({"DNSKEY"})}})
     w.domain("lame.test", Expect(S.SECURE, frozenset({P.LAME_DELEGATION})), server_opts={1: {"mode": "lame"}})
     w.domain("notcp.test", Expect(S.SECURE, frozenset({P.TCP_UNSUPPORTED})),
              server_opts={0: {"tcp": False}, 1: {"tcp": False}})
