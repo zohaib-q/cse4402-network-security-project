@@ -42,7 +42,7 @@ The contracts are on main: `constants.py`, the `record.py` dataclasses, `tests/c
 
 ### Git workflow
 
-- **Zohaib's session never commits, pushes or opens PRs.** It prepares the working tree, runs the tests, and stops with a list of files to stage; Zohaib runs the git commands. Shared/contract files and CLAUDE.md go straight to main; all of Zohaib's other code goes on **one branch, `zohaib-branch`**, merged through one PR.
+- **Zohaib's session never commits, pushes or opens PRs.** It prepares the working tree, runs the tests, and stops with a list of files to stage; Zohaib runs the git commands. Shared/contract files and CLAUDE.md go straight to main; all of Zohaib's other code goes on **one branch, `zohaibbranch`**, merged through one PR. `zohaibbranch` was fast-forwarded to `krish-all` on Dec 6, so it also carries Krish's modules; merging it into main lands both halves.
 - Krish: one branch and one PR per module (closely related small modules may share a PR), named `krish/<module>`.
 - `pytest` must pass before a PR is opened. The other person reviews it, and the author merges after approval. Claude never merges.
 - `gh` is not installed on Zohaib's Mac.
@@ -122,7 +122,7 @@ These are now code on main: dataclasses in `dnssec_scan/record.py`, constants in
     denial: DenialInfo | None
     tcp_ok: bool | None          # None = not tested
 @dataclass class DomainRecord:
-    rank: int | None; domain: str; scan_time: datetime   # one fixed timestamp per run
+    rank: int | None; domain: str; scan_time: datetime   # when this domain was scanned; its signatures are checked against this time
     parent_zone: str | None; parent_secure: bool | None
     delegation: str              # constants.Delegation: ok | nxdomain | no_zone_cut | no_ns | error
     parent_ns: list[str]; ds: list[DsInfo]; ds_rrsig_valid: bool | None
@@ -163,8 +163,8 @@ class Store:
     def iter_records(self) -> Iterator[DomainRecord]; def export_csv(self, out: Path, algs: AlgorithmRegistry); def close(self)
 
 # scan.py (Zohaib)
-async def scan_domain(entry: DomainEntry, ctx: ScanContext) -> DomainRecord   # evidence only; classify is applied by the caller
-async def scan_all(entries, ctx, store: Store) -> None                         # skips store.done_domains()
+async def scan_domain(entry: DomainEntry, ctx: ScanContext) -> DomainRecord   # evidence only; never raises (errors go in rec.error)
+async def scan_all(entries, ctx, store: Store) -> ScanSummary                  # skips store.done_domains(); classifies + saves each record
 ```
 
 **Who emits which problem code**, so no code is produced twice:
@@ -183,6 +183,22 @@ async def scan_all(entries, ctx, store: Store) -> None                         #
    - **Optimization:** if there is no DS and no server returns a DNSKEY, skip the A and NX probes. Most domains are unsigned.
    - The apex often has no A record. Then the A query's NODATA answer is checked as a signed denial instead.
 4. Validate per server, then compare across servers (classify).
+
+## CLI (main.py)
+
+- `python main.py top-1k.csv -o results-1k.csv`: the database defaults to the output path with `.sqlite` (`results-1k.sqlite`), so each test run gets its own. Running the same command again resumes. `--db` names it explicitly; `python main.py known.txt --db results.sqlite` adds domains to an existing run (crossval's known domains). `--export-only --db … -o …` rewrites the CSV.
+- It fails (exit 2) if `data/manifest.json`, `ipasn.dat` or the as2org file is missing: run `python -m dnssec_scan.prepare_data` first. `--no-asn` (blank ASN/prefix/org, recorded as `asn_data=none` in the metadata) is for development runs only.
+- `--ipv6 auto` (default) probes IPv6 name servers only if `check_network.ipv6_available()` succeeds. Other flags: `--limit`, `--sample N --seed`, `--concurrency` (200 domains), `--qps-per-ip` (20), `--max-in-flight` (512), `--timeout`, `--retries`, `--no-tcp`, `--resolver IP`. See `python main.py --help`.
+- Ctrl-C once: finish the domains in progress, save, exit 130 (resume later). Twice: quit at once (every finished domain is already saved).
+- Run metadata in the `meta` table: started, finished, tranco_id, input, runs and `run<N>` (each run's settings as JSON), asn_data, data_manifest, trust_anchor, dnspython.
+- Progress is logged to stderr every 30 s (rate, ETA, status counts, timeouts).
+
+Scanner behavior worth knowing when reading results:
+- Signatures are checked against the clock at the time each domain is scanned (a full run lasts days and zones re-sign constantly), and that time is the record's `scan_time`.
+- A parent server that answers neither authoritatively nor with a referral toward the domain (e.g. an upward referral) is lame; the next parent server is tried.
+- Each distinct NS IP is probed once per domain; NS names sharing an IP each get a `ServerResult` with the same evidence.
+- Only UDP timeouts count toward the engine's dead-IP shortcut (6 in a row → skipped for 5 min). Servers that drop TCP stay reachable over UDP.
+- `responsive` = an authoritative SOA answer (NOERROR + AA + the SOA). A non-authoritative reply is `error=lame`.
 
 ## dnspython gotchas
 
@@ -245,6 +261,8 @@ Also store the full per-domain record as JSON in SQLite, for analysis.
 - No network in unit tests. Each owner writes the tests for their own modules.
 - Zohaib: `tests/fakedns/` builds a simulated signed hierarchy (synthetic root → TLD → domains, ECDSA P-256 keys), served by fake in-process authoritative servers behind query.py's `Transport`. It includes one domain per status and per major problem (expired RRSIG, DS mismatch, NSEC3 opt-out, compact denial, an inconsistent server, RSASHA1).
 - Krish: `classify`, `store`, `analysis` and the CSV code are tested on hand-built `DomainRecord`s. `asnmap` and `algorithms` use tiny fixture files in `tests/fixtures/`.
+- `tests/fixtures/rfc5155.txt` is the RFC 5155 text, unchanged from rfc-editor.org. `tests/rfc5155_fixture.py` parses its example zone and example responses (with their original signatures) for test_denial.py and the NSEC3 checks.
+- `python -m pytest -m live -q`: a few live checks (root server list, cloudflare.com/isc.org secure, dnssec-failed.org broken, google.com unsigned, agreement with 1.1.1.1). Excluded from the normal run.
 - Live tests: on Zohaib's Mac, ≤ ~1k domains. Then Krish runs 1k and 10k Tranco samples on EC2 before the full run. Those are the first runs that probe IPv6 name servers.
 
 ## Scale and schedule
@@ -256,8 +274,8 @@ Revised Dec 6 (the original Dec 3–9 plan slipped by three days):
 
 | Day | Zohaib | Krish |
 |---|---|---|
-| Sun Dec 6 | Contracts on main; then all scanner code + unit tests on `zohaib-branch` | All Krish modules (start with prepare_data, domains, algorithms, classify, store, record CSV) |
-| Mon Dec 7 | Testing: full test suite, live ≤1k run on the Mac, fix bugs, merge `zohaib-branch` | Finish modules + tests; launch EC2 (IPv6 on), check_network, prepare_data on EC2 |
+| Sun Dec 6 | Contracts on main; then all scanner code + unit tests on `zohaibbranch` | All Krish modules (start with prepare_data, domains, algorithms, classify, store, record CSV) |
+| Mon Dec 7 | Testing: full test suite, live ≤1k run on the Mac, fix bugs, merge `zohaibbranch` | Finish modules + tests; launch EC2 (IPv6 on), check_network, prepare_data on EC2 |
 | Tue Dec 8 | Watch the 1k/10k logs, fix what they find | 1k + 10k test runs on EC2 → start the full 1M in tmux |
 | Wed–Thu Dec 9–10 | Watch the full run; crossval + analysis on partial results | Monitor the run; crossval; analysis |
 | Fri Dec 11 | Final cross-validation + analysis (together) | Copy results off EC2, then terminate the instance and delete its disk |
