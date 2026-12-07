@@ -31,10 +31,10 @@ from . import denial
 from .classify import classify
 from .constants import Delegation, ServerError
 from .delegation import DelegationInfo, DelegationResolver
-from .dnssec import ServerResponses, evaluate_server, find_rrset
+from .dnssec import NODATA_PROBE_TYPE, ServerResponses, evaluate_server, find_rrset
 from .query import QueryEngine, QueryResult
 from .record import DomainRecord, DsInfo, ServerResult
-from .tcp import check_tcp
+from .tcp import TcpCache
 
 log = logging.getLogger(__name__)
 
@@ -66,6 +66,7 @@ class ScanContext:
     nx_label: Callable[[], str] = denial.nx_label
     stop: asyncio.Event | None = None  # set to finish in-flight domains and stop
     clock: Callable[[], datetime] | None = None  # None: validate everything at scan_time
+    tcp_cache: TcpCache = field(default_factory=TcpCache)  # IPs already seen answering over TCP
 
     def now(self) -> datetime:
         """The time signatures are checked against. A full run lasts days and zones
@@ -127,7 +128,7 @@ async def _probe_basic(ctx: ScanContext, zone: Name, ip: str) -> _Probe:
 
     jobs = [eng.query(zone, T.DNSKEY, ip), eng.query(zone, T.NS, ip)]
     if ctx.config.tcp:
-        jobs.append(check_tcp(eng, zone, ip))
+        jobs.append(ctx.tcp_cache.check(eng, zone, ip))
     done = await asyncio.gather(*jobs)
     if done[0].error in (ServerError.TIMEOUT, ServerError.NETWORK):
         # No reply says nothing about the keys; judging this server as "no DNSKEY" would
@@ -153,12 +154,33 @@ async def _probe_basic(ctx: ScanContext, zone: Name, ip: str) -> _Probe:
     return p
 
 
+def _probe_name_exists(msg, qname: Name) -> bool:
+    """The probe was answered with records signed as the probe name itself, as online
+    signers do for any name. A wildcard expansion (RRSIG labels below the name's) is
+    not this: it comes with its own denial proof."""
+    if msg.rcode() != dns.rcode.NOERROR or not msg.answer:
+        return False
+    labels = [rd.labels for rr in msg.answer if rr.rdtype == T.RRSIG and rr.name == qname for rd in rr]
+    return not labels or min(labels) >= len(qname) - 1
+
+
 async def _probe_signed(ctx: ScanContext, zone: Name, p: _Probe, nx_qname: Name) -> None:
-    """The apex A and the nonexistent-name probe, for signed zones."""
+    """The apex A and the nonexistent-name probe, for signed zones.
+
+    When the nonexistent-name probe gives no denial to check (the zone answers every
+    name, or the query failed), the apex is asked for a type it doesn't have, so the
+    zone's NSEC/NSEC3 denial is still checked and recorded.
+    """
     a, nx = await asyncio.gather(ctx.engine.query(zone, T.A, p.ip), ctx.engine.query(nx_qname, T.A, p.ip))
     p.responses.a = _reply(a, p)
     p.responses.nx = _reply(nx, p)
     p.responses.nx_qname = nx_qname
+    if p.responses.nx is None:
+        p.notes.append(f"{p.ip}: nonexistent-name query failed ({nx.error})")
+    elif not _probe_name_exists(p.responses.nx, nx_qname):
+        return
+    nodata = await ctx.engine.query(zone, NODATA_PROBE_TYPE, p.ip)
+    p.responses.nodata = _reply(nodata, p)
 
 
 # ---- one domain ----------------------------------------------------------------------------

@@ -11,7 +11,9 @@ import asyncio
 import json
 from datetime import timedelta
 
+import dns.exception
 import dns.name
+import dns.rcode
 import dns.rdatatype
 import pytest
 
@@ -220,7 +222,99 @@ def test_dnskey_timeout_is_unreachable_not_missing_keys(all_records):
 
 def test_synthesized_cname_at_the_probe_name_is_checked_not_denied(all_records):
     for s in all_records["synthcname.test"].servers:
-        assert s.chain_valid is True and s.denial is None and not s.problems
+        assert s.chain_valid is True and not s.problems
+        # The probe name exists, so the denial comes from the apex NODATA probe.
+        assert s.denial is not None and s.denial.kind == "NSEC" and not s.denial.compact
+
+
+class Rewrite:
+    """Wraps the fake network: `edit(msg, ip)` may raise or change each reply."""
+
+    def __init__(self, network, edit):
+        self.network, self.edit = network, edit
+
+    async def udp(self, msg, ip, timeout):
+        return self.edit(msg, ip, await self.network.udp(msg, ip, timeout))
+
+    async def tcp(self, msg, ip, timeout):
+        return self.edit(msg, ip, await self.network.tcp(msg, ip, timeout))
+
+
+def scan_through(world, domain, edit):
+    ctx = context(world)
+    ctx.engine.transport = Rewrite(world.network, edit)
+    ctx.resolver.engine.transport = ctx.engine.transport
+    rec = asyncio.run(S.scan_domain(DomainEntry(1, domain), ctx))
+    rec.status, rec.problems = classify(rec, REG)
+    return rec
+
+
+def _qtype(msg):
+    return dns.rdatatype.to_text(msg.question[0].rdtype)
+
+
+def test_nodata_probe_only_when_the_nx_probe_proves_nothing(world):
+    for domain, expected in (("secure.test", 0), ("secure-nsec3.test", 0), ("wildcard3.test", 0), ("compact.test", 0),
+                             ("wildcard.test", 0), ("synthcname.test", 1)):
+        ctx = context(world)
+        world.network.log.clear()
+        asyncio.run(S.scan_domain(DomainEntry(1, domain), ctx))
+        for ip in world.ns_ips(domain + "."):
+            asked = [(qn, qt) for i, _p, qn, qt in world.network.log if i == ip and qt == "NULL"]
+            assert asked == [(domain + ".", "NULL")] * expected, (domain, asked)
+
+
+def test_failed_nx_query_is_noted_and_the_apex_proof_used(world):
+    def drop_nx(msg, ip, reply):
+        if msg.question[0].name.labels[0].startswith(b"nx-"):
+            raise dns.exception.Timeout()
+        return reply
+
+    rec = scan_through(world, "secure.test", drop_nx)
+    assert rec.status == Status.SECURE
+    for s in rec.servers:
+        assert s.chain_valid is True and not s.problems
+        assert s.denial is not None and s.denial.kind == "NSEC"
+        assert f"{s.ip}: nonexistent-name query failed (timeout)" in s.notes
+
+
+def test_failed_nx_query_on_nsec3_zone_still_records_nsec3_parameters(world):
+    def drop_nx(msg, ip, reply):
+        if msg.question[0].name.labels[0].startswith(b"nx-"):
+            raise dns.exception.Timeout()
+        return reply
+
+    rec = scan_through(world, "nsec3iter.test", drop_nx)
+    normal = scan_one(world, "nsec3iter.test")
+    assert rec.status == normal.status == Status.SECURE
+    assert [s.denial.kind for s in rec.servers] == ["NSEC3"] * len(rec.servers)
+    assert {(s.denial.iterations, s.denial.salt_length) for s in rec.servers} == {(10, 4)}
+    assert Problem.NSEC3_PARAMS_NOT_RECOMMENDED in rec.problems
+    assert ([(s.denial.iterations, s.denial.salt_length, s.denial.opt_out) for s in rec.servers]
+            == [(s.denial.iterations, s.denial.salt_length, s.denial.opt_out) for s in normal.servers])
+
+
+def test_apex_nodata_without_a_proof_is_reported(world):
+    def strip(msg, ip, reply):
+        if _qtype(msg) == "NULL":
+            reply.authority = [rr for rr in reply.authority if rr.rdtype == dns.rdatatype.SOA]
+        return reply
+
+    rec = scan_through(world, "synthcname.test", strip)
+    assert rec.status == Status.BROKEN
+    assert Problem.DENIAL_MISSING in rec.problems
+    assert all(s.chain_valid is False for s in rec.servers)
+
+
+def test_apex_nodata_probe_skipped_when_the_server_refuses_it(world):
+    def refuse(msg, ip, reply):
+        if _qtype(msg) == "NULL":
+            reply.set_rcode(dns.rcode.NOTIMP)
+            reply.authority = []
+        return reply
+
+    rec = scan_through(world, "synthcname.test", refuse)
+    assert rec.status == Status.SECURE and all(s.denial is None for s in rec.servers)
 
 
 def test_bad_signature_on_a_synthesized_cname_is_reported(world):

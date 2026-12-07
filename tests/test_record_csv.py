@@ -4,7 +4,7 @@ import pytest
 from conftest import SCAN_TIME, make_denial, make_domain_record, make_ds, make_server_result
 
 from dnssec_scan.algorithms import AlgorithmRegistry
-from dnssec_scan.record import CSV_HEADER, DenialInfo, to_csv_row
+from dnssec_scan.record import CSV_HEADER, EMPTY, NAMESERVERS_COLUMN, DenialInfo, to_csv_row
 
 
 @pytest.fixture(scope="module")
@@ -15,7 +15,10 @@ def reg():
 def row(rec, reg):
     r = to_csv_row(rec, reg)
     assert len(r) == len(CSV_HEADER)
-    return dict(zip(CSV_HEADER, r))
+    assert all(r), r  # no empty cells: EMPTY stands in for them
+    out = dict(zip(CSV_HEADER, r))
+    out["Nameservers"] = out.pop(NAMESERVERS_COLUMN)
+    return out
 
 
 def test_secure_domain_row(reg):
@@ -25,11 +28,11 @@ def test_secure_domain_row(reg):
         "Rank": "1",
         "Domain": "example.com",
         "Status": "secure",
-        "Nameservers": "ns1.example.com|192.0.2.53|64500|192.0.2.0/24|Example Org;"
-                       "ns2.example.com|198.51.100.53|64500|192.0.2.0/24|Example Org",
+        "Nameservers": "ns1.example.com | 192.0.2.53 | 64500 | 192.0.2.0/24 | Example Org;\n"
+                       "ns2.example.com | 198.51.100.53 | 64500 | 192.0.2.0/24 | Example Org",
         "Signature_algorithms": "13 ECDSAP256SHA256",
         "Hash_algorithms": "2 SHA-256;1 SHA-1 (NSEC3)",
-        "Problems": "",
+        "Problems": EMPTY,
         "Denial": "NSEC3 opt-out=no iterations=0 salt_length=0",
         "TTLs": "NS=172800; DNSKEY=3600; DS=86400",
         "Signature_validity": "2026-12-21 12:00 UTC (14 days)",
@@ -43,10 +46,10 @@ def test_unsigned_unreachable_blanks(reg):
         delegation="nxdomain", servers=[],
     )
     r = row(rec, reg)
-    assert r["Rank"] == "" and r["Problems"] == "nxdomain"
+    assert r["Rank"] == EMPTY and r["Problems"] == "nxdomain"
     for col in ("Nameservers", "Signature_algorithms", "Hash_algorithms", "Denial",
                 "TTLs", "Signature_validity", "TCP"):
-        assert r[col] == "", col
+        assert r[col] == EMPTY, col
 
 
 def test_org_and_missing_asn_sanitized(reg):
@@ -56,7 +59,8 @@ def test_org_and_missing_asn_sanitized(reg):
                            probed=False, responsive=False, org=None),
     ])
     assert row(rec, reg)["Nameservers"] == (
-        "ns1.example.com|192.0.2.53|||Evil Corp Ltd;ns2.example.com|2001:db8::53|64500|192.0.2.0/24|")
+        "ns1.example.com | 192.0.2.53 | - | - | Evil Corp Ltd;\n"
+        "ns2.example.com | 2001:db8::53 | 64500 | 192.0.2.0/24 | -")
 
 
 def test_algorithms_multiple_sorted(reg):
@@ -115,7 +119,7 @@ def test_validity_ignores_unresponsive(reg):
 
 @pytest.mark.parametrize("tcp, expected", [
     ((True, True), "yes"), ((False, False), "no"), ((True, False), "partial"),
-    ((None, None), ""), ((True, None), "yes"),
+    ((None, None), EMPTY), ((True, None), "yes"),
 ])
 def test_tcp_column(reg, tcp, expected):
     servers = [make_server_result(ns_name=f"ns{i}", tcp_ok=t) for i, t in enumerate(tcp)]

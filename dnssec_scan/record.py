@@ -145,11 +145,13 @@ def _parse_dt(s: str | None) -> datetime | None:
 # ---- CSV serialization ------------------------------------------------------
 
 # Column order from the PDF, plus the TCP column (see CLAUDE.md "Output CSV").
+# The Nameservers header names the fields of each of its lines.
+NAMESERVERS_COLUMN = "Nameservers (name | IP | ASN | prefix | org)"
 CSV_HEADER: list[str] = [
     "Rank",
     "Domain",
     "Status",
-    "Nameservers",
+    NAMESERVERS_COLUMN,
     "Signature_algorithms",
     "Hash_algorithms",
     "Problems",
@@ -161,6 +163,10 @@ CSV_HEADER: list[str] = [
 
 
 _LIST_SEP = ";"
+_NS_SEP = ";\n"  # one name-server IP per line inside the cell
+_NS_FIELD_SEP = " | "
+EMPTY = "-"  # written instead of an empty cell, so spreadsheets show it as empty
+             # and don't spill the neighbouring cell's text across it
 
 
 def _clean(value: object) -> str:
@@ -171,8 +177,8 @@ def _clean(value: object) -> str:
 
 
 def _fmt_nameservers(rec: DomainRecord) -> str:
-    return _LIST_SEP.join(
-        "|".join(_clean(v) for v in (s.ns_name, s.ip, s.asn, s.prefix, s.org))
+    return _NS_SEP.join(
+        _NS_FIELD_SEP.join(_clean(v) or EMPTY for v in (s.ns_name, s.ip, s.asn, s.prefix, s.org))
         for s in rec.servers
     )
 
@@ -247,10 +253,11 @@ def _fmt_tcp(rec: DomainRecord) -> str:
 def to_csv_row(rec: DomainRecord, algs: "AlgorithmRegistry") -> list[str]:
     """One CSV row in CSV_HEADER order (formats in CLAUDE.md "Output CSV").
 
-    Lists inside a field are ";"-separated. Blank fields mean "not applicable"
-    (e.g. no signatures, no responsive server, TCP not tested).
+    Lists inside a field are ";"-separated; Nameservers puts each IP on its own
+    line. Empty fields are written as EMPTY ("-") and mean "not applicable"
+    (e.g. no signatures, no responsive server, TCP not tested, no rank).
     """
-    return [
+    row = [
         "" if rec.rank is None else str(rec.rank),
         rec.domain,
         rec.status or "",
@@ -263,3 +270,4 @@ def to_csv_row(rec: DomainRecord, algs: "AlgorithmRegistry") -> list[str]:
         _fmt_validity(rec),
         _fmt_tcp(rec),
     ]
+    return [v or EMPTY for v in row]

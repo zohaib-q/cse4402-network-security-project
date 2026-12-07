@@ -207,14 +207,20 @@ def test_single_resolver_option(db, tmp_path):
 
 
 def test_run_with_fake_dnsviz(db, tmp_path, monkeypatch):
-    def fake_dnsviz(domains, threads, timeout):
+    seen_ipv6 = []
+
+    def fake_dnsviz(domains, threads, timeout, ipv6=True):
+        seen_ipv6.append(ipv6)
         status = {"secure.com": "SECURE", "broken.com": "BOGUS"}
         return {d + ".": {"status": "NOERROR", "delegation": {"status": status.get(d, "INSECURE")}}
                 for d in domains if d != "gone.com"}
 
     monkeypatch.setattr(cv, "_run_dnsviz", fake_dnsviz)
+    monkeypatch.setattr(cv, "_dnsviz_bin", lambda: "/fake/dnsviz")
     out = tmp_path / "cv"
-    summary = cv.run(db, out, n=100, signed_extra=0, known={}, use_dnsviz=True, workers=2)
+    summary = cv.run(db, out, n=100, signed_extra=0, known={}, use_dnsviz=True, workers=2,
+                     dnsviz_ipv6=False)
+    assert seen_ipv6 and not any(seen_ipv6)
     rows = {r["domain"]: r for r in read(out / "crossval_domains.csv")}
     assert rows["secure.com"]["dnsviz"] == "secure" and rows["broken.com"]["dnsviz"] == "bogus"
     assert rows["gone.com"]["dnsviz"] == "error" and rows["gone.com"]["agree_dnsviz"] == "yes"
@@ -224,11 +230,31 @@ def test_run_with_fake_dnsviz(db, tmp_path, monkeypatch):
 
 
 def test_dnsviz_failure_is_error(monkeypatch):
-    def boom(domains, threads, timeout):
+    def boom(domains, threads, timeout, ipv6=True):
         raise FileNotFoundError("dnsviz not installed")
 
     monkeypatch.setattr(cv, "_run_dnsviz", boom)
     assert cv.dnsviz_classes(["a.com", "b.com"]) == {"a.com": cv.ERROR, "b.com": cv.ERROR}
+
+
+@pytest.mark.parametrize("system, ipv6, expected", [
+    ("Linux", True, ["probe", "-A", "-a", ".", "-t", "8", "a.com", "b.com"]),
+    ("Linux", False, ["probe", "-A", "-a", ".", "-t", "8", "-4", "a.com", "b.com"]),
+    ("Darwin", True, ["probe", "-A", "-a", ".", "a.com", "b.com"]),  # -t is refused on macOS
+    ("Darwin", False, ["probe", "-A", "-a", ".", "-4", "a.com", "b.com"]),
+])
+def test_dnsviz_probe_args(system, ipv6, expected):
+    assert cv.probe_args(["a.com", "b.com"], 8, ipv6, system=system) == expected
+
+
+def test_dnsviz_missing_stops_before_any_query(db, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(cv, "_dnsviz_bin", lambda: None)
+    monkeypatch.setattr(cv, "resolver_classes", lambda *a, **k: pytest.fail("queried"))
+    with pytest.raises(FileNotFoundError, match="crossval"):
+        cv.run(db, tmp_path / "o", n=5, signed_extra=0, known={}, use_dnsviz=True)
+    assert cv.main(["--db", str(db), "--out", str(tmp_path / "o"), "--dnsviz"]) == 2
+    assert "dnsviz not installed" in capsys.readouterr().err
+    assert not (tmp_path / "o").exists()
 
 
 def test_cli_resolvers_flag(db, tmp_path, capsys):

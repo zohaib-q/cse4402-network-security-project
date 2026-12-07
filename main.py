@@ -45,10 +45,10 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     g.add_argument("--seed", type=int, default=4402, help="seed for --sample")
 
     g = p.add_argument_group("speed and politeness")
-    g.add_argument("--concurrency", type=int, default=200, help="domains scanned at once")
-    g.add_argument("--max-in-flight", type=int, default=512, help="DNS queries in flight at once")
+    g.add_argument("--concurrency", type=int, default=50, help="domains scanned at once")
+    g.add_argument("--max-in-flight", type=int, default=128, help="DNS queries in flight at once")
     g.add_argument("--qps-per-ip", type=float, default=20.0, help="queries per second to any one server IP")
-    g.add_argument("--timeout", type=float, default=3.0, help="seconds to wait for one reply")
+    g.add_argument("--timeout", type=float, default=5.0, help="seconds to wait for one reply")
     g.add_argument("--retries", type=int, default=2, help="retries after a timeout")
     g.add_argument("--domain-timeout", type=float, default=300.0, help="give up on one domain after this")
 

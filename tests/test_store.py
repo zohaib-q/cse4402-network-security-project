@@ -76,7 +76,7 @@ def test_export_csv(store, tmp_path):
     assert rows[0] == CSV_HEADER
     assert [(r[0], r[1], r[2], r[6]) for r in rows[1:]] == [
         ("1", "a.com", "secure", "soa_serial_mismatch"),
-        ("2", "b.com", "unsigned", ""),
+        ("2", "b.com", "unsigned", "-"),
     ]
     assert not list(out.parent.glob("*.part"))
 

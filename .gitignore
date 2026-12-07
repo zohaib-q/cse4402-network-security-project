@@ -20,6 +20,8 @@ data/
 *.db
 results*.csv
 analysis_out/
+crossval_out/
+crossval-*/
 logs/
 
 # OS / editor

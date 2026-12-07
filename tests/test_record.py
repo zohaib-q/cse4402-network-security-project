@@ -114,7 +114,7 @@ def test_csv_header_matches_pdf_plus_tcp():
         "Rank",
         "Domain",
         "Status",
-        "Nameservers",
+        "Nameservers (name | IP | ASN | prefix | org)",
         "Signature_algorithms",
         "Hash_algorithms",
         "Problems",

@@ -102,7 +102,7 @@ def test_bad_arguments(argv):
 def test_defaults():
     a = M.parse_args(["in.csv", "-o", "o.csv"])
     assert (a.concurrency, a.qps_per_ip, a.timeout, a.retries, a.ipv6, a.tranco_id, a.no_asn) == (
-        200, 20.0, 3.0, 2, "auto", "94LZ2", False)
+        50, 20.0, 5.0, 2, "auto", "94LZ2", False)
 
 
 # ---- required data ----------------------------------------------------------------------------

@@ -22,6 +22,7 @@ import dns.dnssecalgs
 import dns.exception
 import dns.message
 import dns.name
+import dns.rcode
 import dns.rdata
 import dns.rdataclass
 import dns.rdatatype
@@ -32,6 +33,10 @@ from .record import DenialInfo
 
 T = dns.rdatatype
 Name = dns.name.Name
+
+# Asked at the apex of a zone that answers every name, so it still has to prove
+# a denial: NULL (10) is obsolete and no zone publishes it.
+NODATA_PROBE_TYPE = T.NULL
 POLICY = dns.dnssec.allow_all_policy
 
 # Current root KSKs (from IANA's root-anchors.xml), used when no file is available.
@@ -320,6 +325,7 @@ class ServerResponses:
     a: dns.message.Message | None = None
     nx: dns.message.Message | None = None
     nx_qname: Name | None = None
+    nodata: dns.message.Message | None = None  # apex NODATA_PROBE_TYPE, when nx proves nothing
 
 
 @dataclass
@@ -405,6 +411,12 @@ def evaluate_server(zone: Name, ds_rdatas, r: ServerResponses, now: datetime) ->
         nx = denial.check_nonexistent(r.nx, r.nx_qname, zone, dnskey_rrset, now)
         _absorb_denial(ev, nx, problems, sig_algs)
         ev.denial = nx.info
+
+    nd = r.nodata
+    if ev.denial is None and nd is not None and nd.rcode() == dns.rcode.NOERROR and not nd.answer:
+        nodata = denial.check_nodata(nd, zone, NODATA_PROBE_TYPE, zone, dnskey_rrset, now)
+        _absorb_denial(ev, nodata, problems, sig_algs)
+        ev.denial = nodata.info
 
     ev.rrsig_algorithms = sorted(sig_algs)
     ev.problems = sorted(problems)

@@ -7,6 +7,7 @@ validation for any answer that doesn't fit in a UDP reply.
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 
 import dns.flags
@@ -43,3 +44,45 @@ async def check_tcp(engine: QueryEngine, zone: dns.name.Name, ip: str) -> TcpChe
         return out
     out.ok = True
     return out
+
+
+class TcpCache:
+    """Remembers the name-server IPs that answered over TCP during a run.
+
+    TCP support belongs to the server, and one IP of a large provider serves
+    thousands of domains. A new TCP connection to it for every domain trips the
+    provider's per-client connection limits, and the refused connections would be
+    reported as TCP failures that aren't real. So each IP is tested until it
+    answers once, and its other domains reuse that success. Failures are not
+    reused: every domain on a failing IP tests it again.
+    """
+
+    def __init__(self) -> None:
+        self._ok: set[str] = set()
+        self._pending: dict[str, asyncio.Future[TcpCheck]] = {}
+
+    def __contains__(self, ip: str) -> bool:
+        return ip in self._ok
+
+    async def check(self, engine: QueryEngine, zone: dns.name.Name, ip: str) -> TcpCheck:
+        if ip in self._ok:
+            return TcpCheck(ok=True)
+        pending = self._pending.get(ip)
+        if pending is not None:  # another domain is testing this IP: wait for its answer
+            if (await asyncio.shield(pending)).ok:
+                return TcpCheck(ok=True)
+            res = await check_tcp(engine, zone, ip)
+            if res.ok:
+                self._ok.add(ip)
+            return res
+        fut: asyncio.Future[TcpCheck] = asyncio.get_running_loop().create_future()
+        self._pending[ip] = fut
+        res = TcpCheck(ok=False)
+        try:
+            res = await check_tcp(engine, zone, ip)
+        finally:
+            del self._pending[ip]
+            if res.ok:
+                self._ok.add(ip)
+            fut.set_result(res)
+        return res

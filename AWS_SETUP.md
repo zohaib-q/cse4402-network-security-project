@@ -71,7 +71,7 @@ sudo apt install -y git tmux sqlite3 build-essential python3-dev python3-venv
 git clone https://github.com/zohaib-q/cse4402-network-security-project.git
 cd cse4402-network-security-project
 python3 -m venv .venv
-./.venv/bin/pip install -e ".[dev]"
+./.venv/bin/pip install -e ".[dev,crossval]"   # crossval = DNSViz
 ./.venv/bin/python -m pytest -q            # offline tests must pass
 ```
 

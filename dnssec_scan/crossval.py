@@ -47,6 +47,7 @@ import argparse
 import csv
 import json
 import logging
+import platform
 import random
 import shutil
 import sqlite3
@@ -182,11 +183,29 @@ def _dnsviz_bin() -> str | None:
     return str(local) if local.exists() else shutil.which("dnsviz")
 
 
-def _run_dnsviz(domains: list[str], threads: int, timeout: float) -> dict:
+DNSVIZ_MISSING = "dnsviz not installed: pip install -e \".[crossval]\" (see README)"
+
+
+def probe_args(domains: list[str], threads: int, ipv6: bool, system: str | None = None) -> list[str]:
+    """Arguments for `dnsviz probe`.
+
+    DNSViz rejects -t on macOS (it only runs single-threaded there), and without
+    -4 it fails every domain with "IPv6 network is unreachable" on IPv4-only hosts.
+    """
+    system = (system or platform.system()).lower()
+    args = ["probe", "-A", "-a", "."]
+    if system != "darwin":
+        args += ["-t", str(threads)]
+    if not ipv6:
+        args.append("-4")
+    return args + list(domains)
+
+
+def _run_dnsviz(domains: list[str], threads: int, timeout: float, ipv6: bool = True) -> dict:
     exe = _dnsviz_bin()
     if exe is None:
-        raise FileNotFoundError("dnsviz not installed (pip install dnsviz)")
-    probe = subprocess.run([exe, "probe", "-A", "-a", ".", "-t", str(threads), *domains],
+        raise FileNotFoundError(DNSVIZ_MISSING)
+    probe = subprocess.run([exe, *probe_args(domains, threads, ipv6)],
                            capture_output=True, timeout=timeout, check=True)
     grok = subprocess.run([exe, "grok"], input=probe.stdout, capture_output=True,
                           timeout=timeout, check=True)
@@ -194,13 +213,13 @@ def _run_dnsviz(domains: list[str], threads: int, timeout: float) -> dict:
 
 
 def dnsviz_classes(domains: list[str], batch: int = 20, threads: int = 8,
-                   timeout: float = 900) -> dict[str, str]:
+                   timeout: float = 900, ipv6: bool = True) -> dict[str, str]:
     out: dict[str, str] = {}
     for i in range(0, len(domains), batch):
         chunk = domains[i:i + batch]
         log.info("dnsviz: %d-%d of %d", i + 1, i + len(chunk), len(domains))
         try:
-            data = _run_dnsviz(chunk, threads, timeout)
+            data = _run_dnsviz(chunk, threads, timeout, ipv6=ipv6)
         except (subprocess.SubprocessError, json.JSONDecodeError, OSError) as exc:
             log.warning("dnsviz failed for %s: %s", chunk, exc)
             data = {}
@@ -311,8 +330,11 @@ def _write(path: Path, header: list[str], rows: list[list]) -> None:
 
 def run(db: Path, out: Path, n: int = 300, signed_extra: int = 100, seed: int = 4402,
         use_dnsviz: bool = False, workers: int = 8, known: dict[str, str] | None = None,
-        dnsviz_limit: int | None = None, resolvers: tuple[str, ...] = RESOLVERS) -> str:
+        dnsviz_limit: int | None = None, resolvers: tuple[str, ...] = RESOLVERS,
+        dnsviz_ipv6: bool | None = None) -> str:
     known = KNOWN_DOMAINS if known is None else known
+    if use_dnsviz and _dnsviz_bin() is None:
+        raise FileNotFoundError(DNSVIZ_MISSING)
     out.mkdir(parents=True, exist_ok=True)
     rows = sample_rows(db, n, signed_extra, seed)
     krows = known_rows(db, known)
@@ -325,10 +347,19 @@ def run(db: Path, out: Path, n: int = 300, signed_extra: int = 100, seed: int = 
             r.resolvers = classes
 
     if use_dnsviz:
+        from .check_network import ipv6_available
+
         targets = [r.domain for r in everything][: dnsviz_limit or None]
-        classes = dnsviz_classes(targets)
+        ipv6 = ipv6_available() if dnsviz_ipv6 is None else dnsviz_ipv6
+        # Single-threaded on macOS: smaller batches with a longer timeout, so one
+        # slow domain can't time out a whole batch.
+        single = platform.system().lower() == "darwin"
+        classes = dnsviz_classes(targets, batch=10 if single else 20,
+                                 timeout=1800 if single else 900, ipv6=ipv6)
         for r in everything:
             r.dnsviz = classes.get(r.domain)
+        if targets and all(classes.get(d) == ERROR for d in targets):
+            log.error("DNSViz gave no result for any domain; see the warnings above")
 
     _write(out / "crossval_domains.csv",
            ["domain", "rank", "sample", "our_status", "problems", "expected", "compared",
@@ -409,8 +440,12 @@ def main(argv: list[str] | None = None) -> int:
     if not args.db.is_file():
         p.error(f"{args.db} not found")
     resolvers = tuple(ip.strip() for ip in args.resolvers.split(",") if ip.strip())
-    print(run(args.db, args.out, args.sample, args.signed_extra, args.seed, args.dnsviz,
-              args.workers, dnsviz_limit=args.dnsviz_limit, resolvers=resolvers))
+    try:
+        print(run(args.db, args.out, args.sample, args.signed_extra, args.seed, args.dnsviz,
+                  args.workers, dnsviz_limit=args.dnsviz_limit, resolvers=resolvers))
+    except FileNotFoundError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     return 0
 
 

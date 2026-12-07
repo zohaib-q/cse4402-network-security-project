@@ -14,7 +14,7 @@ import pytest
 
 from conftest import SCAN_TIME
 from dnssec_scan.query import QueryEngine
-from dnssec_scan.tcp import check_tcp
+from dnssec_scan.tcp import TcpCache, check_tcp
 from fakedns.world import cached_world
 
 N = dns.name.from_text
@@ -121,3 +121,93 @@ def test_tcp_timeouts_are_retried():
 
     res = asyncio.run(check_tcp(engine(Slow(), retries=2), N("example."), "192.0.2.1"))
     assert res.ok and res.queries == 3
+
+
+class Counting:
+    """TCP side answers per `script[ip]`: "ok", "refuse" (connection refused) or "flaky"
+    (refused the first time, then ok). Records every TCP query."""
+
+    def __init__(self, script, delay=0.0):
+        self.script, self.delay, self.sent, self.seen = script, delay, [], set()
+
+    async def udp(self, msg, ip, timeout):
+        raise AssertionError("UDP used")
+
+    async def tcp(self, msg, ip, timeout):
+        self.sent.append((ip, msg.question[0].name.to_text()))
+        await asyncio.sleep(self.delay)
+        mode = self.script[ip]
+        if mode == "refuse" or (mode == "flaky" and ip not in self.seen):
+            self.seen.add(ip)
+            raise ConnectionRefusedError()
+        zone = msg.question[0].name.to_text()
+        return soa_reply(msg, name=zone)
+
+
+def run_checks(cache, transport, pairs, **kw):
+    eng = engine(transport, retries=0, **kw)
+
+    async def go():
+        return await asyncio.gather(*(cache.check(eng, N(z), ip) for z, ip in pairs))
+
+    return asyncio.run(go())
+
+
+def test_tcp_cache_tests_a_shared_ip_once_after_it_answers():
+    t = Counting({"192.0.2.1": "ok"})
+    cache = TcpCache()
+    first = run_checks(cache, t, [("a.example.", "192.0.2.1")])
+    later = run_checks(cache, t, [(f"d{i}.example.", "192.0.2.1") for i in range(20)])
+    assert [r.ok for r in first + later] == [True] * 21
+    assert t.sent == [("192.0.2.1", "a.example.")]  # one TCP query for all 21 domains
+    assert first[0].queries == 1 and all(r.queries == 0 and r.note is None for r in later)
+    assert "192.0.2.1" in cache and "192.0.2.2" not in cache
+
+
+def test_tcp_cache_concurrent_domains_wait_for_the_first_test():
+    t = Counting({"192.0.2.1": "ok"}, delay=0.01)
+    res = run_checks(TcpCache(), t, [(f"d{i}.example.", "192.0.2.1") for i in range(10)])
+    assert all(r.ok for r in res) and len(t.sent) == 1
+
+
+def test_tcp_cache_never_reuses_a_failure():
+    t = Counting({"192.0.2.9": "refuse"})
+    cache = TcpCache()
+    res = run_checks(cache, t, [(f"d{i}.example.", "192.0.2.9") for i in range(3)])
+    res += run_checks(cache, t, [("e.example.", "192.0.2.9")])
+    assert not any(r.ok for r in res)
+    assert all(r.note == "192.0.2.9: SOA over TCP failed (network)" for r in res)
+    assert len(t.sent) == 4  # every domain tested the failing IP itself
+    assert "192.0.2.9" not in cache
+
+
+def test_tcp_cache_concurrent_waiters_retest_after_a_failed_first_test():
+    t = Counting({"192.0.2.5": "flaky"}, delay=0.01)
+    cache = TcpCache()
+    res = run_checks(cache, t, [(f"d{i}.example.", "192.0.2.5") for i in range(4)])
+    assert [r.ok for r in res] == [False, True, True, True]  # a real answer, not the first failure
+    assert "192.0.2.5" in cache
+
+
+def test_tcp_cache_keeps_ips_apart():
+    t = Counting({"192.0.2.1": "ok", "192.0.2.9": "refuse"})
+    cache = TcpCache()
+    res = run_checks(cache, t, [("a.example.", "192.0.2.1"), ("a.example.", "192.0.2.9"),
+                                ("b.example.", "192.0.2.1"), ("b.example.", "192.0.2.9")])
+    assert [r.ok for r in res] == [True, False, True, False]
+
+
+def test_tcp_cache_cancelled_test_does_not_mark_the_ip():
+    t = Counting({"192.0.2.1": "ok"}, delay=10)
+    cache = TcpCache()
+    eng = engine(t, retries=0)
+
+    async def go():
+        task = asyncio.ensure_future(cache.check(eng, N("a.example."), "192.0.2.1"))
+        await asyncio.sleep(0.01)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(go())
+    assert "192.0.2.1" not in cache and not cache._pending

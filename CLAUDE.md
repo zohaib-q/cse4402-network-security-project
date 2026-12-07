@@ -182,13 +182,14 @@ async def scan_all(entries, ctx, store: Store) -> ScanSummary                  #
 3. Per NS IP, with the DO bit set: DNSKEY, SOA, NS, A, the NX probe, and SOA over TCP.
    - **Optimization:** if there is no DS and no server returns a DNSKEY, skip the A and NX probes. Most domains are unsigned.
    - The apex often has no A record. Then the A query's NODATA answer is checked as a signed denial instead.
+   - Some zones answer every name (online signers such as Cloudflare and Route 53 sign a made-up answer for any name), so the NX probe proves nothing. When that happens, or the NX query gets no reply, the apex is asked for type NULL (no zone has it) and that NODATA proof is checked and recorded as the denial.
 4. Validate per server, then compare across servers (classify).
 
 ## CLI (main.py)
 
 - `python main.py top-1k.csv -o results-1k.csv`: the database defaults to the output path with `.sqlite` (`results-1k.sqlite`), so each test run gets its own. Running the same command again resumes. `--db` names it explicitly; `python main.py known.txt --db results.sqlite` adds domains to an existing run (crossval's known domains). `--export-only --db … -o …` rewrites the CSV.
 - It fails (exit 2) if `data/manifest.json`, `ipasn.dat` or the as2org file is missing: run `python -m dnssec_scan.prepare_data` first. `--no-asn` (blank ASN/prefix/org, recorded as `asn_data=none` in the metadata) is for development runs only.
-- `--ipv6 auto` (default) probes IPv6 name servers only if `check_network.ipv6_available()` succeeds. Other flags: `--limit`, `--sample N --seed`, `--concurrency` (200 domains), `--qps-per-ip` (20), `--max-in-flight` (512), `--timeout`, `--retries`, `--no-tcp`, `--resolver IP`. See `python main.py --help`.
+- `--ipv6 auto` (default) probes IPv6 name servers only if `check_network.ipv6_available()` succeeds. Other flags: `--limit`, `--sample N --seed`, `--concurrency` (50 domains), `--qps-per-ip` (20), `--max-in-flight` (128), `--timeout` (5 s), `--retries`, `--no-tcp`, `--resolver IP`. See `python main.py --help`.
 - Ctrl-C once: finish the domains in progress, save, exit 130 (resume later). Twice: quit at once (every finished domain is already saved).
 - Run metadata in the `meta` table: started, finished, tranco_id, input, runs and `run<N>` (each run's settings as JSON), asn_data, data_manifest, trust_anchor, dnspython.
 - Progress is logged to stderr every 30 s (rate, ETA, status counts, timeouts).
@@ -197,6 +198,8 @@ Scanner behavior worth knowing when reading results:
 - Signatures are checked against the clock at the time each domain is scanned (a full run lasts days and zones re-sign constantly), and that time is the record's `scan_time`.
 - A parent server that answers neither authoritatively nor with a referral toward the domain (e.g. an upward referral) is lame; the next parent server is tried.
 - Each distinct NS IP is probed once per domain; NS names sharing an IP each get a `ServerResult` with the same evidence.
+- SOA over TCP: once an IP has answered over TCP, later domains on it reuse that success (`tcp.TcpCache`). One TCP connection per domain to a shared provider IP trips its connection limits and reported false `tcp_unsupported` (Cloudflare, Route 53). Failures are never reused.
+- The defaults (50 domains at once, 128 queries in flight, 5 s timeout) come from the Dec 7 1k runs on the Mac: at 200/512/3 s, 9% of NS IPs timed out and 41% of domains got `tcp_unsupported`; at the defaults, 0.2% and 4%.
 - Only UDP timeouts count toward the engine's dead-IP shortcut (6 in a row → skipped for 5 min). Servers that drop TCP stay reachable over UDP.
 - `responsive` = an authoritative SOA answer (NOERROR + AA + the SOA). A non-authoritative reply is `error=lame`.
 
@@ -237,10 +240,10 @@ Problem codes (semicolon-separated): rrsig_expired, rrsig_not_yet_valid, rrsig_i
 
 | Column | Format |
 |---|---|
-| Rank | Tranco rank; blank if the input has no ranks |
+| Rank | Tranco rank; `-` if the input has no ranks |
 | Domain | the domain name |
 | Status | one of the statuses above (PDF wording, with spaces) |
-| Nameservers | `name\|IP\|ASN\|prefix\|org` per NS IP, separated by `;` (org added; strip `\|` and `;` from org names) |
+| Nameservers (name \| IP \| ASN \| prefix \| org) | `name \| IP \| ASN \| prefix \| org` per NS IP, one per line, separated by `;` + newline (org added; strip `\|` and `;` from org names; a missing field is `-`). The header names the fields. |
 | Signature_algorithms | e.g. `13 ECDSAP256SHA256` |
 | Hash_algorithms | DS digest types + the NSEC3 hash, e.g. `2 SHA-256` |
 | Problems | `;`-separated codes |
@@ -248,6 +251,8 @@ Problem codes (semicolon-separated): rrsig_expired, rrsig_not_yet_valid, rrsig_i
 | TTLs | `NS=…; DNSKEY=…; DS=…` |
 | Signature_validity | earliest RRSIG expiration (UTC) + days remaining |
 | TCP | **added**: `yes` / `no` / `partial` (all / none / some of the responsive NS IPs answer over TCP) |
+
+Every empty cell is written as `-`, so spreadsheets show what's not applicable and don't spill a long neighbouring cell over it.
 
 Also store the full per-domain record as JSON in SQLite, for analysis.
 
