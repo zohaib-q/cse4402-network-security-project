@@ -44,9 +44,33 @@ def _open_text(path: Path) -> IO[str]:
     return open(path, encoding="utf-8", errors="replace")
 
 
+# CAIDA org names that are wrong at the source: an address instead of a name
+# (AS4134), or a registry that dropped the non-ASCII letters (ARIN).
+_ORG_NAME_FIXES = {
+    "No.31,Jin-rong Street": "China Telecom",
+    "CIRA Canadian Internet Registration Authority Autorit Canadienne pour les "
+    "enregistrements Internet": "CIRA Canadian Internet Registration Authority "
+    "Autorité Canadienne pour les enregistrements Internet",
+}
+
+
+def _fix_mojibake(name: str) -> str:
+    """Undo UTF-8 that was decoded as Latin-1 upstream ("ComunicaÃ§Ã£o")."""
+    if "Ã" not in name and "Â" not in name:
+        return name
+    try:
+        return name.encode("latin-1").decode("utf-8")
+    except (UnicodeEncodeError, UnicodeDecodeError):
+        return name
+
+
 def _clean(name: str | None) -> str | None:
-    name = " ".join((name or "").split())
-    return name or None
+    # Repair before collapsing whitespace: a mis-decoded "à" ends in a
+    # no-break space (U+00A0) that split() would otherwise eat.
+    name = " ".join(_fix_mojibake(name or "").split())
+    if not name:
+        return None
+    return _ORG_NAME_FIXES.get(name, name)
 
 
 def _iter_jsonl(fh: IO[str]) -> Iterator[tuple[str, dict]]:

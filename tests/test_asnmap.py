@@ -16,6 +16,27 @@ def test_load_as2org_formats(name):
     assert orgs[64511] == "ORPHAN-AS"  # org id unknown -> AS name
 
 
+def test_load_as2org_repairs_bad_org_names(tmp_path):
+    f = tmp_path / "as2org.jsonl"
+    rows = [
+        {"type": "Organization", "organizationId": "G", "name": "Globo ComunicaÃ§Ã£o e ParticipaÃ§oes SA"},
+        {"type": "Organization", "organizationId": "CT", "name": "No.31,Jin-rong Street"},
+        {"type": "Organization", "organizationId": "C", "name": "CIRA Canadian Internet Registration "
+         "Authority Autorit Canadienne pour les enregistrements Internet"},
+        {"type": "Organization", "organizationId": "OK", "name": "São Paulo Net"},
+        {"type": "ASN", "asn": "28604", "organizationId": "G", "name": "GLOBO"},
+        {"type": "ASN", "asn": "4134", "organizationId": "CT", "name": "CHINANET-BACKBONE"},
+        {"type": "ASN", "asn": "55195", "organizationId": "C", "name": "CIRA"},
+        {"type": "ASN", "asn": "64512", "organizationId": "OK", "name": "SP"},
+    ]
+    f.write_text("\n".join(__import__("json").dumps(r, ensure_ascii=False) for r in rows), encoding="utf-8")
+    orgs = load_as2org(f)
+    assert orgs[28604] == "Globo Comunicação e Participaçoes SA"
+    assert orgs[4134] == "China Telecom"
+    assert "Autorité Canadienne" in orgs[55195]
+    assert orgs[64512] == "São Paulo Net"  # correct UTF-8 left alone
+
+
 def test_load_as2org_empty(tmp_path):
     f = tmp_path / "empty.txt"
     f.write_text("# nothing\n")
