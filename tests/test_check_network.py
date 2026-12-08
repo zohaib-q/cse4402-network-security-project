@@ -91,6 +91,8 @@ def world(root_keys, monkeypatch, tmp_path):
     w.install(monkeypatch)
     _, _, anchor = root_keys
     monkeypatch.setattr(cn, "EMBEDDED_ANCHORS", anchor)
+    # Don't depend on the real shell's `ulimit -n` (EC2 defaults to 1024).
+    monkeypatch.setattr(cn.resource, "getrlimit", lambda r: (65535, 65535))
     return w
 
 
