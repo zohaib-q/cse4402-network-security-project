@@ -11,11 +11,11 @@ from __future__ import annotations
 
 import csv
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from .record import DomainRecord, csv_header, csv_layout, deploys_dnssec, to_csv_row
+from .record import NS_HEADER, DomainRecord, csv_header, csv_layout, has_ds, ns_rows, to_csv_row
 
 if TYPE_CHECKING:
     from .algorithms import AlgorithmRegistry
@@ -110,29 +110,32 @@ class Store:
         return dict(self._db.execute(
             "SELECT status, COUNT(*) FROM records GROUP BY status ORDER BY COUNT(*) DESC"))
 
+    def _records(self, signed_only: bool) -> Iterator[DomainRecord]:
+        """iter_records(); with signed_only, only domains with a DS at the parent."""
+        return (r for r in self.iter_records() if not signed_only or has_ds(r))
+
     def export_csv(self, out: Path, algs: "AlgorithmRegistry", *, signed_only: bool = False) -> int:
         """Write the header + one row per domain, ordered by rank; return the row count.
 
-        Two passes: the first sizes the variable column groups (signature
-        algorithms, name servers) to the widest record. signed_only keeps the
-        domains that deploy DNSSEC (a DS at the parent or a DNSKEY on any server).
+        Two passes: the first sizes the Signature_algorithm_N columns to the widest
+        record. signed_only keeps the domains with a DS at the parent.
         """
-        def records() -> Iterator[DomainRecord]:
-            return (r for r in self.iter_records() if not signed_only or deploys_dnssec(r))
+        layout = csv_layout(self._records(signed_only))
+        return _write_csv(out, csv_header(layout),
+                          (to_csv_row(r, algs, layout) for r in self._records(signed_only)))
 
-        layout = csv_layout(records())
-        out = Path(out)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        tmp = out.with_name(out.name + ".part")
-        rows = 0
-        with open(tmp, "w", newline="", encoding="utf-8") as fh:
-            w = csv.writer(fh)
-            w.writerow(csv_header(layout))
-            for rec in records():
-                w.writerow(to_csv_row(rec, algs, layout))
-                rows += 1
-        tmp.replace(out)
-        return rows
+    def export_ns_csv(self, out: Path, *, signed_only: bool = False) -> int:
+        """Write the name-server file: one row per NS address of each domain; return the domain count."""
+        domains = 0
+
+        def rows() -> Iterator[list[str]]:
+            nonlocal domains
+            for rec in self._records(signed_only):
+                domains += 1
+                yield from ns_rows(rec)
+
+        _write_csv(out, NS_HEADER, rows())
+        return domains
 
     def close(self) -> None:
         self._db.close()
@@ -142,3 +145,19 @@ class Store:
 
     def __exit__(self, *exc: object) -> None:
         self.close()
+
+
+def _write_csv(out: Path, header: list[str], rows: Iterable[list[str]]) -> int:
+    """Write header + rows through a .part file, renamed into place at the end; return the row count."""
+    out = Path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_name(out.name + ".part")
+    n = 0
+    with open(tmp, "w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(header)
+        for row in rows:
+            w.writerow(row)
+            n += 1
+    tmp.replace(out)
+    return n

@@ -11,8 +11,11 @@ Examples:
     python main.py known.txt --db results.sqlite          # add domains to an existing run
     python main.py --export-only --db results.sqlite -o results.csv
 
-Every export writes two files: the output (every domain) and, next to it, the same
-name with -signed (results-signed.csv): only the domains that deploy DNSSEC.
+Every export writes four files next to each other:
+    results.csv                       every domain, one row each
+    results-nameservers.csv           one row per name-server address of those domains
+    results-signed.csv                only the domains with a DS at the parent
+    results-signed-nameservers.csv    the name servers of those domains
 """
 
 from __future__ import annotations
@@ -87,11 +90,17 @@ def signed_path(output: Path) -> Path:
     return output.with_name(f"{output.stem}-signed{output.suffix}")
 
 
+def ns_path(output: Path) -> Path:
+    """results.csv -> results-nameservers.csv"""
+    return output.with_name(f"{output.stem}-nameservers{output.suffix}")
+
+
 def export(store, output: Path, algs) -> None:
-    """Write the full results CSV and the signed-only one next to it."""
-    n = store.export_csv(output, algs)
-    signed = store.export_csv(signed_path(output), algs, signed_only=True)
-    log.info("wrote %s (%d domains) and %s (%d signed)", output, n, signed_path(output), signed)
+    """Write the full results and the DS-only results, each with its name-server file."""
+    for path, signed_only in ((output, False), (signed_path(output), True)):
+        n = store.export_csv(path, algs, signed_only=signed_only)
+        store.export_ns_csv(ns_path(path), signed_only=signed_only)
+        log.info("wrote %s and %s (%d domains)", path, ns_path(path), n)
 
 
 class DataError(Exception):

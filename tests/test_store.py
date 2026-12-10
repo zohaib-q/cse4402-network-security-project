@@ -5,7 +5,7 @@ import pytest
 from conftest import make_domain_record, make_server_result
 
 from dnssec_scan.algorithms import AlgorithmRegistry
-from dnssec_scan.record import CSV_HEADER, CsvLayout, csv_header
+from dnssec_scan.record import CSV_HEADER, NS_HEADER, CsvLayout, csv_header
 from dnssec_scan.store import Store
 
 
@@ -73,7 +73,7 @@ def test_export_csv(store, tmp_path):
     out = tmp_path / "out" / "results.csv"
     store.export_csv(out, AlgorithmRegistry())
     rows = list(csv.reader(out.open(newline="")))
-    assert rows[0] == csv_header(CsvLayout(sig_algs=1, nameservers=2))
+    assert rows[0] == csv_header(CsvLayout(sig_algs=1))
     i = rows[0].index("Problems")
     assert [(r[0], r[1], r[2], r[i]) for r in rows[1:]] == [
         ("1", "a.com", "secure", "soa_serial_mismatch"),
@@ -88,10 +88,27 @@ def test_export_empty(store, tmp_path):
     assert out.read_text().strip() == ",".join(CSV_HEADER)
 
 
-def test_export_signed_only(store, tmp_path):
+def test_export_signed_only_keeps_domains_with_a_ds(store, tmp_path):
     store.save(rec("b.com", 2, status="unsigned", ds=[], servers=[make_server_result(has_dnskey=False)]))
+    store.save(rec("c.com", 3, status="signed but not anchored", ds=[]))  # DNSKEY, no DS
     store.save(rec("a.com", 1))
     out = tmp_path / "signed.csv"
     assert store.export_csv(out, AlgorithmRegistry(), signed_only=True) == 1
     assert [r[1] for r in list(csv.reader(out.open(newline="")))[1:]] == ["a.com"]
 
+
+def test_export_ns_csv(store, tmp_path):
+    store.save(rec("b.com", 2, ds=[], parent_ns=["ns.b.com"], servers=[make_server_result(ns_name="ns.b.com", ip="192.0.2.9")]))
+    store.save(rec("a.com", 1, parent_ns=["ns1.a.com", "ns2.a.com"], servers=[make_server_result(ns_name="ns1.a.com", ip="192.0.2.1"),
+                                        make_server_result(ns_name="ns2.a.com", ip="2001:db8::1", ip_version=6)]))
+    out = tmp_path / "ns.csv"
+    assert store.export_ns_csv(out) == 2
+    rows = list(csv.reader(out.open(newline="")))
+    assert rows[0] == NS_HEADER
+    assert [r[1:6] for r in rows[1:]] == [
+        ["a.com", "1", "ns1.a.com", "4", "192.0.2.1"],
+        ["a.com", "2", "ns2.a.com", "6", "2001:db8::1"],
+        ["b.com", "1", "ns.b.com", "4", "192.0.2.9"],
+    ]
+    assert store.export_ns_csv(out, signed_only=True) == 1
+    assert {r[1] for r in list(csv.reader(out.open(newline="")))[1:]} == {"a.com"}

@@ -137,10 +137,11 @@ These are now code on main: dataclasses in `dnssec_scan/record.py`, constants in
     problems: list[str]          # set by classify: final sorted union of all problems
     error: str | None = None     # unexpected exception text, if any
     query_count: int = 0
-CsvLayout(sig_algs, nameservers); csv_layout(records) -> CsvLayout; csv_header(layout) -> list[str]
+CsvLayout(sig_algs); csv_layout(records) -> CsvLayout; csv_header(layout) -> list[str]
 CSV_HEADER = csv_header(CsvLayout())   # the narrowest layout
 def to_csv_row(rec: DomainRecord, algs: AlgorithmRegistry, layout: CsvLayout | None = None) -> list[str]
-def deploys_dnssec(rec) -> bool   # a DS at the parent or a DNSKEY on any server
+def has_ds(rec) -> bool   # a DS at the parent: the filter for the signed-only files
+NS_HEADER: list[str]; def ns_rows(rec) -> list[list[str]]   # the name-server file: one row per NS address
 # constants.CHAIN_BREAKING_PROBLEMS: the per-server codes that make chain_valid False
 
 # domains.py (Krish)
@@ -171,6 +172,7 @@ class Store:
     def done_domains(self) -> set[str]; def save(self, rec: DomainRecord)   # upsert; full record as JSON + key columns
     def iter_records(self) -> Iterator[DomainRecord]; def close(self)
     def export_csv(self, out: Path, algs: AlgorithmRegistry, *, signed_only: bool = False) -> int   # rows written
+    def export_ns_csv(self, out: Path, *, signed_only: bool = False) -> int   # domains written
 
 # scan.py (Zohaib)
 async def scan_domain(entry: DomainEntry, ctx: ScanContext) -> DomainRecord   # evidence only; never raises (errors go in rec.error)
@@ -249,16 +251,21 @@ Problem codes (semicolon-separated): rrsig_expired, rrsig_not_yet_valid, rrsig_i
 
 ## Output CSV (one row per domain; revised Dec 9 after the professor's feedback)
 
-Every export writes two files: `results.csv` (every domain, for the deployment rate) and `results-signed.csv`
-(only domains that deploy DNSSEC: a DS or any DNSKEY). Column definitions for readers are in `README.md`; keep them in step.
+Every export writes four files (`main.export`): `results.csv` (every domain, for the deployment rate),
+`results-signed.csv` (only domains with a DS at the parent; signed-but-not-anchored ones are left out), and for each
+of them a name-server file (`results-nameservers.csv`, `results-signed-nameservers.csv`). Column definitions for
+readers are in `README.md`; keep them in step.
 
-Columns, in order: Rank, Domain, Status, Signature_algorithm_count, Signature_algorithm_1..N (one per column),
+Domain file columns, in order: Rank, Domain, Status, NS_IPv4_count, NS_IPv6_count (distinct addresses),
+Signature_algorithm_count, Signature_algorithm_1..N (one per column),
 Hash_algorithms, RSA_key_sizes (`KSK 33751 2048 bits;ZSK 18303 1280 bits`, RSA keys only), RSA_key_below_2048 (yes/no),
 Problems, Denial, TTLs, Signature_validity, TCP_supported (yes/no/partial), TCP_forced (yes/no/partial: servers that
-truncate even a plain SOA over UDP), then per NS name i: NS{i}_name, NS{i}_IPv4, NS{i}_IPv4_ASN, NS{i}_IPv4_prefix,
-NS{i}_IPv6, NS{i}_IPv6_ASN, NS{i}_IPv6_prefix, NS{i}_org (address lists and their ASN/prefix lists are parallel, `;`-separated).
+truncate even a plain SOA over UDP).
 
-- The number of Signature_algorithm_N columns and NS{i} groups is the widest record in that file (`csv_layout`), so `export_csv` reads the store twice.
+Name-server file columns: Rank, Domain, NS_serial (1, 2, … restarting per domain), NS_name, IP_version, IP, ASN,
+Prefix, Org. One row per (NS name, address); a name with no address gets one row with `-` for the address fields.
+
+- The number of Signature_algorithm_N columns is the widest record in that file (`csv_layout`), so `export_csv` reads the store twice.
 - Short RSA keys and forced TCP are columns only, not problem codes; the problem list is unchanged.
 - TCP_forced: when the DO-bit SOA over UDP is truncated, scan.py asks a plain SOA (no DO); only a server that truncates that too forces TCP. A signed SOA over 1232 bytes (e.g. during a rollover) is normal.
 - Every empty cell is written as `-`.

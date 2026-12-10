@@ -4,7 +4,11 @@ Measures DNSSEC deployment and correctness across the Tranco top-1M. See `CLAUDE
 
 ## Setup
 
+Needs Python 3.11 or newer (`python3 --version`; if it is older, use e.g. `python3.11` in the first venv line).
+
 ```sh
+git clone https://github.com/zohaib-q/cse4402-network-security-project.git
+cd cse4402-network-security-project
 python3 -m venv .venv            # Python 3.11+
 ./.venv/bin/pip install -e ".[dev,crossval]"   # crossval = DNSViz, for cross-validation
 ./.venv/bin/python -m pytest     # offline unit tests
@@ -18,10 +22,13 @@ python3 -m venv .venv            # Python 3.11+
 source .venv/bin/activate
 python -m dnssec_scan.prepare_data          # once: Tranco, RouteViews, CAIDA, IANA, root anchors -> data/
 python -m dnssec_scan.check_network         # UDP/TCP port 53, interception, IPv6
-python main.py top-1m.csv -o results.csv    # writes results.csv, results-signed.csv, results.sqlite; rerun to resume
+python main.py top-1m.csv -o results.csv    # writes 4 CSV files (see Columns) + results.sqlite; rerun to resume
 ```
 
-Test on a slice first: `python main.py top-1m.csv --limit 1000 -o results-1k.csv`.
+`prepare_data` downloads about 160 MB and takes 1–2 minutes. `top-1m.csv` (Tranco list 94LZ2) is in the repo.
+
+Test on a slice first: `python main.py top-1m.csv --limit 1000 -o results-1k.csv`. The full 1M scan takes many
+hours; `AWS_SETUP.md` describes running it on an EC2 instance.
 
 ## Cross-validation and analysis
 
@@ -145,13 +152,25 @@ A server is "chain-invalid" if it has any of these. The status is then `broken` 
 
 ### Columns
 
-Every run writes two files: `results.csv` with every domain (it gives the deployment rate), and `results-signed.csv` with only the domains that deploy DNSSEC (a DS at the parent, or a DNSKEY on any server). Every empty cell is written as `-`, meaning "not applicable" (e.g. no signatures, no rank). Lists inside a cell are `;`-separated.
+Every run writes four files:
+
+| File | Contents |
+|---|---|
+| `results.csv` | One row per domain, every domain scanned (it gives the deployment rate). |
+| `results-nameservers.csv` | One row per name-server address of those domains (see Name-server file). |
+| `results-signed.csv` | Only the domains protected by DNSSEC: the parent has a DS record for them. Domains that publish DNSKEYs without a DS (status `signed but not anchored`) are not included: validators treat them as unsigned. They are counted by status in `results.csv`. |
+| `results-signed-nameservers.csv` | The name servers of the domains in `results-signed.csv`. |
+
+Every empty cell is written as `-`, meaning "not applicable" (e.g. no signatures, no rank). Lists inside a cell are `;`-separated.
+
+#### Domain files (`results.csv`, `results-signed.csv`)
 
 | Column | Meaning |
 |---|---|
 | `Rank` | Tranco rank (list `94LZ2`); `-` if the input list had no ranks. |
 | `Domain` | The registrable domain (Public Suffix List, ICANN section). |
 | `Status` | See Statuses. |
+| `NS_IPv4_count`, `NS_IPv6_count` | The number of distinct IPv4 / IPv6 addresses of all the domain's name servers. `0` when names were found but none has an address of that version; `-` when no name server was found (e.g. `nxdomain`). Each address is listed in the name-server file. |
 | `Signature_algorithm_count` | How many distinct signing algorithms the domain uses: the union of the DNSKEY algorithms and the RRSIG algorithms seen on any server. |
 | `Signature_algorithm_1` … `_N` | One algorithm per column, as `number name` (e.g. `8 RSASHA256`), in increasing number. A domain uses more than one during an algorithm rollover or when it signs with two algorithms. The number of these columns is the largest count in the file. |
 | `Hash_algorithms` | The DS digest types at the parent (e.g. `2 SHA-256`), plus the NSEC3 hash algorithm marked `(NSEC3)`. |
@@ -163,9 +182,17 @@ Every run writes two files: `results.csv` with every domain (it gives the deploy
 | `Signature_validity` | The earliest RRSIG expiration seen on the responsive servers (UTC), and the days left at scan time. |
 | `TCP_supported` | Whether the responsive name servers **support** TCP: `yes` = every one gives an authoritative SOA answer over TCP; `no` = none does; `partial` = some do. `yes` does not mean the servers use only TCP: see the next column. |
 | `TCP_forced` | Whether the responsive name servers **force** TCP by truncating their UDP replies: `yes` = every one does, `no` = none does, `partial` = some do. A server forces TCP when even a plain SOA answer (asked without DNSSEC records, about 100 bytes) comes back over UDP with the TC flag set. A signed SOA that is truncated only because its signatures exceed the 1232-byte UDP buffer is normal and does not count. |
-| `NS<i>_name` | The i-th NS name of the parent's delegation (sorted). |
-| `NS<i>_IPv4`, `NS<i>_IPv6` | All IPv4 / IPv6 addresses of that name. |
-| `NS<i>_IPv4_ASN`, `NS<i>_IPv4_prefix`, `NS<i>_IPv6_ASN`, `NS<i>_IPv6_prefix` | For each address, in the same order: the origin AS number and the most specific announced BGP prefix that contains it. |
-| `NS<i>_org` | The organization names of those ASes (CAIDA). |
 
-The number of `NS<i>_…` column groups is the largest number of NS names of any domain in the file. A domain with fewer name servers has `-` in the remaining groups.
+#### Name-server files (`results-nameservers.csv`, `results-signed-nameservers.csv`)
+
+One row per name-server address of each domain, in the same domain order as the domain file.
+
+| Column | Meaning |
+|---|---|
+| `Rank`, `Domain` | The domain, as in the domain file. |
+| `NS_serial` | The row number within the domain: 1, 2, … restarting at 1 for the next domain. |
+| `NS_name` | The NS name. Names from the parent's delegation come first (sorted), then any other name the domain's own servers list. |
+| `IP_version` | `4` or `6`. IPv4 addresses come before IPv6 addresses for each name. |
+| `IP` | One address of that name. A name with no address gets one row with `-` here. An address shared by two names appears under each. |
+| `ASN`, `Prefix` | The origin AS number of the address and the most specific announced BGP prefix that contains it (RouteViews). |
+| `Org` | The organization of that AS (CAIDA AS-to-Organization). |

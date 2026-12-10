@@ -111,7 +111,7 @@ def test_defaults_of_a_bare_record():
 
 def test_csv_header_keeps_the_pdf_columns():
     for col in ("Rank", "Domain", "Status", "Hash_algorithms", "Problems", "Denial", "TTLs",
-                "Signature_validity", "Signature_algorithm_1", "NS1_name"):
+                "Signature_validity", "Signature_algorithm_1", "NS_IPv4_count", "NS_IPv6_count"):
         assert col in CSV_HEADER
 
 

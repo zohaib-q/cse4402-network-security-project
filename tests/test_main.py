@@ -16,7 +16,7 @@ from dnssec_scan import domains
 from dnssec_scan.constants import Status
 from dnssec_scan.delegation import AddressCache
 from dnssec_scan.domains import DomainEntry
-from dnssec_scan.record import CSV_HEADER
+from dnssec_scan.record import CSV_HEADER, NS_HEADER
 from dnssec_scan.store import Store
 from fakedns.world import cached_world
 
@@ -199,7 +199,7 @@ def test_full_run_writes_database_and_csv(world, tmp_path, data_dir, plain_loade
         assert recs[name].scan_time == SCAN_TIME
 
     rows = list(csv.reader(out.open()))
-    assert rows[0][:5] == CSV_HEADER[:5] and "NS1_name" in rows[0] and len(rows) == len(NAMES) + 1
+    assert rows[0][:5] == CSV_HEADER[:5] and "NS_IPv4_count" in rows[0] and len(rows) == len(NAMES) + 1
     assert [r[1] for r in rows[1:]] == NAMES  # ordered by rank
     assert rows[1][2] == Status.SECURE
 
@@ -236,19 +236,29 @@ def test_export_only(world, tmp_path, data_dir, plain_loader):
     assert len(list(csv.reader(out.open()))) == 3
 
 
-def test_every_export_also_writes_the_signed_only_file(world, tmp_path, data_dir, plain_loader):
-    signed, unsigned = "secure.test", "unsigned.test"
-    assert signed in NAMES and unsigned in NAMES
-    inp = write_input(tmp_path / "in.csv", [signed, unsigned])
+def test_every_export_writes_the_ds_only_and_name_server_files(world, tmp_path, data_dir, plain_loader):
+    signed, island, unsigned = "secure.test", "island.test", "unsigned.test"
+    assert {signed, island, unsigned} <= set(NAMES)
+    inp = write_input(tmp_path / "in.csv", [signed, island, unsigned])
     out = tmp_path / "res.csv"
     assert M.main([str(inp), "-o", str(out), "--data-dir", str(data_dir), "--no-asn"], **fake_net(world)) == 0
-    assert M.signed_path(out) == tmp_path / "res-signed.csv"
-    assert sorted(r[1] for r in list(csv.reader(out.open()))[1:]) == [signed, unsigned]
-    assert [r[1] for r in list(csv.reader(M.signed_path(out).open()))[1:]] == [signed]
-    M.signed_path(out).unlink()
+    files = [out, M.ns_path(out), M.signed_path(out), M.ns_path(M.signed_path(out))]
+    assert [f.name for f in files] == ["res.csv", "res-nameservers.csv", "res-signed.csv", "res-signed-nameservers.csv"]
+
+    def domains(path):
+        return sorted({r[1] for r in list(csv.reader(path.open()))[1:]})
+
+    assert domains(files[0]) == domains(files[1]) == sorted([signed, island, unsigned])
+    # Signed but not anchored (no DS) is left out of the signed-only files.
+    assert domains(files[2]) == domains(files[3]) == [signed]
+    ns = list(csv.reader(files[3].open()))
+    assert ns[0] == NS_HEADER and [r[2] for r in ns[1:]] == [str(i) for i in range(1, len(ns))]
+
+    for f in files[1:]:
+        f.unlink()
     assert M.main(["--export-only", "--db", str(tmp_path / "res.sqlite"), "-o", str(out),
                    "--data-dir", str(data_dir)]) == 0
-    assert M.signed_path(out).is_file()
+    assert all(f.is_file() for f in files)
 
 
 def test_export_only_without_a_database(tmp_path):

@@ -161,33 +161,29 @@ def _parse_dt(s: str | None) -> datetime | None:
 
 # ---- CSV serialization ------------------------------------------------------
 
-# One row per domain (see CLAUDE.md "Output CSV" and README.md). The number of
-# Signature_algorithm_N columns and of NS<i>_* column groups depends on the data:
-# Store.export_csv sizes them to the widest record (csv_layout).
+# Two files per export (see CLAUDE.md "Output CSV" and README.md):
+# - the domain file: one row per domain (csv_header / to_csv_row). The number of
+#   Signature_algorithm_N columns depends on the data: Store.export_csv sizes it
+#   to the widest record (csv_layout).
+# - the name-server file: one row per name-server address of each domain
+#   (NS_HEADER / ns_rows).
 
 EMPTY = "-"  # written instead of an empty cell, so spreadsheets show it as empty
              # and don't spill the neighbouring cell's text across it
 _LIST_SEP = ";"
 
-# Per name server: its name, then its IPv4 and IPv6 addresses, each with the
-# parallel ;-separated lists of origin ASNs and BGP prefixes, then the AS org names.
-NS_FIELDS: tuple[str, ...] = ("name", "IPv4", "IPv4_ASN", "IPv4_prefix",
-                              "IPv6", "IPv6_ASN", "IPv6_prefix", "org")
-
 
 @dataclass(frozen=True)
 class CsvLayout:
-    """How many Signature_algorithm_N columns and NS<i>_* column groups to write."""
+    """How many Signature_algorithm_N columns to write."""
 
     sig_algs: int = 1
-    nameservers: int = 1
 
     def fit(self, rec: "DomainRecord") -> "CsvLayout":
         """The smallest layout that holds both this layout and rec."""
         from .algorithms import used_sig_algorithms
 
-        return CsvLayout(max(self.sig_algs, len(used_sig_algorithms(rec))),
-                         max(self.nameservers, len(ns_names(rec))))
+        return CsvLayout(max(self.sig_algs, len(used_sig_algorithms(rec))))
 
 
 def csv_layout(records: "Iterable[DomainRecord]") -> CsvLayout:
@@ -202,6 +198,8 @@ def csv_header(layout: CsvLayout = CsvLayout()) -> list[str]:
         "Rank",
         "Domain",
         "Status",
+        "NS_IPv4_count",
+        "NS_IPv6_count",
         "Signature_algorithm_count",
         *(f"Signature_algorithm_{i}" for i in range(1, layout.sig_algs + 1)),
         "Hash_algorithms",
@@ -213,7 +211,6 @@ def csv_header(layout: CsvLayout = CsvLayout()) -> list[str]:
         "Signature_validity",
         "TCP_supported",
         "TCP_forced",
-        *(f"NS{i}_{f}" for i in range(1, layout.nameservers + 1) for f in NS_FIELDS),
     ]
 
 
@@ -234,25 +231,29 @@ def ns_names(rec: DomainRecord) -> list[str]:
     return list(dict.fromkeys([*rec.parent_ns, *(s.ns_name for s in rec.servers)]))
 
 
-def _ns_cells(rec: DomainRecord, name: str) -> list[str]:
-    servers = [s for s in rec.servers if s.ns_name == name]
-    cells = [name]
-    for version in (4, 6):
-        ips = [s for s in servers if s.ip_version == version]
-        cells += [_LIST_SEP.join(s.ip for s in ips),
-                  _LIST_SEP.join(_clean(s.asn) or EMPTY for s in ips),
-                  _LIST_SEP.join(_clean(s.prefix) or EMPTY for s in ips)]
-    orgs = dict.fromkeys(o for s in servers if (o := _clean(s.org)))
-    cells.append("; ".join(orgs))
-    return cells
+def _fmt_ip_count(rec: DomainRecord, version: int) -> str:
+    """Distinct name-server addresses of one IP version; empty if no NS was found at all."""
+    if not rec.parent_ns and not rec.servers:
+        return ""
+    return str(len({s.ip for s in rec.servers if s.ip_version == version}))
 
 
-def _fmt_nameservers(rec: DomainRecord, slots: int) -> list[str]:
-    names = ns_names(rec)
-    if len(names) > slots:
-        raise ValueError(f"{rec.domain}: {len(names)} name servers, layout has {slots}")
-    cells = [c for n in names for c in _ns_cells(rec, n)]
-    return cells + [""] * (len(NS_FIELDS) * (slots - len(names)))
+# The name-server file: one row per (NS name, address), numbered from 1 within each
+# domain. An NS name with no address gets one row with the address fields empty.
+NS_HEADER: list[str] = ["Rank", "Domain", "NS_serial", "NS_name", "IP_version", "IP", "ASN", "Prefix", "Org"]
+
+
+def ns_rows(rec: DomainRecord) -> list[list[str]]:
+    """The name-server file rows of one domain, in NS_HEADER order: IPv4 before IPv6 per name."""
+    rank = "" if rec.rank is None else str(rec.rank)
+    rows: list[list[str]] = []
+    for name in ns_names(rec):
+        servers = sorted((s for s in rec.servers if s.ns_name == name), key=lambda s: s.ip_version)
+        for s in servers or [None]:
+            addr = ["", "", "", "", ""] if s is None else [
+                str(s.ip_version), s.ip, _clean(s.asn), _clean(s.prefix), _clean(s.org)]
+            rows.append([rank, rec.domain, str(len(rows) + 1), name, *addr])
+    return [[v or EMPTY for v in r] for r in rows]
 
 
 # ---- algorithms and keys --------------------------------------------------------
@@ -358,9 +359,13 @@ def _fmt_tcp_forced(rec: DomainRecord) -> str:
     return _yes_no_partial([s.udp_ok is False for s in _responsive(rec) if s.udp_ok is not None])
 
 
-def deploys_dnssec(rec: DomainRecord) -> bool:
-    """A DS at the parent, or a DNSKEY on any server."""
-    return bool(rec.ds) or any(s.has_dnskey for s in rec.servers)
+def has_ds(rec: DomainRecord) -> bool:
+    """Protected by DNSSEC: the parent has a DS for the domain (the signed-only files).
+
+    Zones that serve DNSKEYs without a DS ("signed but not anchored") are left out:
+    validators treat them as unsigned.
+    """
+    return bool(rec.ds)
 
 
 def to_csv_row(rec: DomainRecord, algs: "AlgorithmRegistry", layout: CsvLayout | None = None) -> list[str]:
@@ -378,6 +383,8 @@ def to_csv_row(rec: DomainRecord, algs: "AlgorithmRegistry", layout: CsvLayout |
         "" if rec.rank is None else str(rec.rank),
         rec.domain,
         rec.status or "",
+        _fmt_ip_count(rec, 4),
+        _fmt_ip_count(rec, 6),
         str(n_algs) if n_algs else "",
         *_fmt_sig_algs(rec, algs, layout.sig_algs),
         _fmt_hash_algs(rec, algs),
@@ -389,6 +396,5 @@ def to_csv_row(rec: DomainRecord, algs: "AlgorithmRegistry", layout: CsvLayout |
         _fmt_validity(rec),
         _fmt_tcp(rec),
         _fmt_tcp_forced(rec),
-        *_fmt_nameservers(rec, layout.nameservers),
     ]
     return [v or EMPTY for v in row]

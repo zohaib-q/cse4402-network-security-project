@@ -7,13 +7,14 @@ from dnssec_scan.algorithms import AlgorithmRegistry
 from dnssec_scan.record import (
     CSV_HEADER,
     EMPTY,
-    NS_FIELDS,
+    NS_HEADER,
     CsvLayout,
     DenialInfo,
     KeyInfo,
     csv_header,
     csv_layout,
-    deploys_dnssec,
+    has_ds,
+    ns_rows,
     to_csv_row,
 )
 
@@ -44,6 +45,8 @@ def test_secure_domain_row(reg):
         "Rank": "1",
         "Domain": "example.com",
         "Status": "secure",
+        "NS_IPv4_count": "2",
+        "NS_IPv6_count": "0",
         "Problems": EMPTY,
         "Signature_algorithm_count": "1",
         "Signature_algorithm_1": "13 ECDSAP256SHA256",
@@ -55,29 +58,14 @@ def test_secure_domain_row(reg):
         "Signature_validity": "2026-12-21 12:00 UTC (14 days)",
         "TCP_supported": "yes",
         "TCP_forced": "no",
-        "NS1_name": "ns1.example.com",
-        "NS1_IPv4": "192.0.2.53",
-        "NS1_IPv4_ASN": "64500",
-        "NS1_IPv4_prefix": "192.0.2.0/24",
-        "NS1_IPv6": EMPTY,
-        "NS1_IPv6_ASN": EMPTY,
-        "NS1_IPv6_prefix": EMPTY,
-        "NS1_org": "Example Org",
-        "NS2_name": "ns2.example.com",
-        "NS2_IPv4": "198.51.100.53",
-        "NS2_IPv4_ASN": "64500",
-        "NS2_IPv4_prefix": "192.0.2.0/24",
-        "NS2_IPv6": EMPTY,
-        "NS2_IPv6_ASN": EMPTY,
-        "NS2_IPv6_prefix": EMPTY,
-        "NS2_org": "Example Org",
     }
 
 
 def test_header_narrowest_layout():
-    assert CSV_HEADER[:5] == ["Rank", "Domain", "Status", "Signature_algorithm_count", "Signature_algorithm_1"]
-    assert CSV_HEADER == csv_header(CsvLayout(1, 1))
-    assert CSV_HEADER[-len(NS_FIELDS):] == [f"NS1_{f}" for f in NS_FIELDS]
+    assert CSV_HEADER[:7] == ["Rank", "Domain", "Status", "NS_IPv4_count", "NS_IPv6_count",
+                              "Signature_algorithm_count", "Signature_algorithm_1"]
+    assert CSV_HEADER == csv_header(CsvLayout(1))
+    assert CSV_HEADER[-1] == "TCP_forced"
 
 
 def test_unsigned_unreachable_blanks(reg):
@@ -90,32 +78,49 @@ def test_unsigned_unreachable_blanks(reg):
     assert set(r.values()) - {"unreachable", "nxdomain", "example.com"} == {EMPTY}
 
 
-def test_name_servers_group_ipv4_and_ipv6_per_name(reg):
-    rec = make_domain_record(parent_ns=["a.ns.net", "b.ns.net", "c.ns.net"], servers=[
-        make_server_result(ns_name="a.ns.net", ip="192.0.2.1", asn=64500, prefix="192.0.2.0/24", org="Org; A"),
-        make_server_result(ns_name="a.ns.net", ip="192.0.2.2", asn=None, prefix=None, org=None),
+def _three_name_servers():
+    return make_domain_record(rank=7, parent_ns=["a.ns.net", "b.ns.net", "c.ns.net"], servers=[
         make_server_result(ns_name="a.ns.net", ip="2001:db8::1", ip_version=6, probed=False, responsive=False,
                            asn=64501, prefix="2001:db8::/32", org="Org B"),
+        make_server_result(ns_name="a.ns.net", ip="192.0.2.1", asn=64500, prefix="192.0.2.0/24", org="Org; A"),
+        make_server_result(ns_name="a.ns.net", ip="192.0.2.2", asn=None, prefix=None, org=None),
         make_server_result(ns_name="b.ns.net", ip="2001:db8::2", ip_version=6, asn=64501,
                            prefix="2001:db8::/32", org="Org B"),
-    ])  # c.ns.net has no address
-    r = row(rec, reg)
-    assert [r[f"NS1_{f}"] for f in NS_FIELDS] == [
-        "a.ns.net", "192.0.2.1;192.0.2.2", "64500;-", "192.0.2.0/24;-",
-        "2001:db8::1", "64501", "2001:db8::/32", "Org A; Org B"]
-    assert [r[f"NS2_{f}"] for f in NS_FIELDS] == [
-        "b.ns.net", EMPTY, EMPTY, EMPTY, "2001:db8::2", "64501", "2001:db8::/32", "Org B"]
-    assert [r[f"NS3_{f}"] for f in NS_FIELDS] == ["c.ns.net"] + [EMPTY] * 7
+        make_server_result(ns_name="b.ns.net", ip="192.0.2.1", asn=64500, prefix="192.0.2.0/24", org="Org A"),
+    ])  # c.ns.net has no address; 192.0.2.1 is shared by a and b
+
+
+def test_ns_ip_counts_are_distinct_addresses(reg):
+    r = row(_three_name_servers(), reg)
+    assert (r["NS_IPv4_count"], r["NS_IPv6_count"]) == ("2", "2")
+
+
+def test_ns_ip_counts_zero_when_names_have_no_address(reg):
+    r = row(make_domain_record(parent_ns=["a.ns.net"], servers=[]), reg)
+    assert (r["NS_IPv4_count"], r["NS_IPv6_count"]) == ("0", "0")
+
+
+def test_ns_rows_one_per_address_numbered_within_the_domain():
+    rows = ns_rows(_three_name_servers())
+    assert all(len(r) == len(NS_HEADER) for r in rows)
+    assert rows == [
+        ["7", "example.com", "1", "a.ns.net", "4", "192.0.2.1", "64500", "192.0.2.0/24", "Org A"],
+        ["7", "example.com", "2", "a.ns.net", "4", "192.0.2.2", EMPTY, EMPTY, EMPTY],
+        ["7", "example.com", "3", "a.ns.net", "6", "2001:db8::1", "64501", "2001:db8::/32", "Org B"],
+        ["7", "example.com", "4", "b.ns.net", "4", "192.0.2.1", "64500", "192.0.2.0/24", "Org A"],
+        ["7", "example.com", "5", "b.ns.net", "6", "2001:db8::2", "64501", "2001:db8::/32", "Org B"],
+        ["7", "example.com", "6", "c.ns.net", EMPTY, EMPTY, EMPTY, EMPTY, EMPTY],
+    ]
+    assert ns_rows(make_domain_record(delegation="nxdomain", servers=[], parent_ns=[])) == []
 
 
 def test_layout_pads_narrow_rows_and_rejects_wide_ones(reg):
     small = make_domain_record()
-    big = make_domain_record(servers=[make_server_result(ns_name="n1", dnskey_algorithms=[8, 13], rrsig_algorithms=[8, 13])],
-                             parent_ns=["n1", "n2", "n3"])
+    big = make_domain_record(servers=[make_server_result(dnskey_algorithms=[8, 13], rrsig_algorithms=[8, 13])])
     layout = csv_layout([small, big])
-    assert layout == CsvLayout(sig_algs=2, nameservers=3)
+    assert layout == CsvLayout(sig_algs=2)
     r = row(small, reg, layout)
-    assert r["Signature_algorithm_2"] == EMPTY and r["NS3_name"] == EMPTY
+    assert r["Signature_algorithm_2"] == EMPTY
     with pytest.raises(ValueError):
         to_csv_row(big, reg, CsvLayout())
 
@@ -223,10 +228,10 @@ def test_tcp_forced_ignores_unresponsive(reg):
     assert row(make_domain_record(servers=servers), reg)["TCP_forced"] == "no"
 
 
-def test_deploys_dnssec():
-    assert deploys_dnssec(make_domain_record())
-    assert deploys_dnssec(make_domain_record(ds=[]))  # DNSKEY, no DS
-    assert not deploys_dnssec(make_domain_record(ds=[], servers=[make_server_result(has_dnskey=False)]))
+def test_has_ds():
+    assert has_ds(make_domain_record())
+    assert not has_ds(make_domain_record(ds=[]))  # DNSKEY, no DS: signed but not anchored
+    assert not has_ds(make_domain_record(ds=[], servers=[make_server_result(has_dnskey=False)]))
 
 
 def test_key_info_json_round_trip():
