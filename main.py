@@ -10,6 +10,9 @@ Examples:
     python main.py top-1m.csv -o results.csv              # run it again to resume
     python main.py known.txt --db results.sqlite          # add domains to an existing run
     python main.py --export-only --db results.sqlite -o results.csv
+
+Every export writes two files: the output (every domain) and, next to it, the same
+name with -signed (results-signed.csv): only the domains that deploy DNSSEC.
 """
 
 from __future__ import annotations
@@ -77,6 +80,18 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     if args.sample is not None and args.limit is not None:
         p.error("use --sample or --limit, not both")
     return args
+
+
+def signed_path(output: Path) -> Path:
+    """results.csv -> results-signed.csv"""
+    return output.with_name(f"{output.stem}-signed{output.suffix}")
+
+
+def export(store, output: Path, algs) -> None:
+    """Write the full results CSV and the signed-only one next to it."""
+    n = store.export_csv(output, algs)
+    signed = store.export_csv(signed_path(output), algs, signed_only=True)
+    log.info("wrote %s (%d domains) and %s (%d signed)", output, n, signed_path(output), signed)
 
 
 class DataError(Exception):
@@ -234,8 +249,7 @@ def main(argv: list[str] | None = None, **scan_kw) -> int:
             log.error("%s not found", args.db)
             return 2
         with Store(args.db) as store:
-            store.export_csv(args.output, algs)
-            log.info("wrote %s (%d domains)", args.output, store.count())
+            export(store, args.output, algs)
         return 0
 
     started = datetime.now(timezone.utc)
@@ -264,8 +278,7 @@ def main(argv: list[str] | None = None, **scan_kw) -> int:
             return 130
         store.set_meta("finished", datetime.now(timezone.utc).isoformat(timespec="seconds"))
         if args.output is not None:
-            store.export_csv(args.output, algs)
-            log.info("wrote %s (%d domains in the database)", args.output, store.count())
+            export(store, args.output, algs)
     return 0
 
 

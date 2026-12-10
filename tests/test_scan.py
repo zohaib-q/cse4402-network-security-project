@@ -203,7 +203,7 @@ def test_server_errors(all_records, domain, error):
     assert rec.delegation == Delegation.OK
     for s in rec.servers:
         assert s.probed and not s.responsive and s.error == error, (s.ip, s.error)
-        assert s.chain_valid is None and s.tcp_ok is None and s.soa_serial is None
+        assert s.chain_valid is None and s.tcp_ok is None and s.soa_serial is None and s.udp_ok is None
 
 
 def test_one_server_down(all_records):
@@ -533,3 +533,20 @@ def test_signatures_are_checked_against_the_clock(world):
     assert rec.scan_time == later
     assert all(Problem.RRSIG_EXPIRED in s.problems for s in rec.servers)
     assert classify(rec, REG)[0] == Status.BROKEN
+
+
+
+def test_tcp_forced_by_truncation(all_records):
+    servers = all_records["truncall.test"].servers
+    assert [(s.responsive, s.udp_ok, s.tcp_ok) for s in servers] == [(True, True, True), (True, False, True)]
+    assert any("forcing TCP" in n for n in servers[1].notes)
+    # A signed SOA too big for UDP is normal: the plain SOA fits, so TCP isn't forced.
+    assert all(s.udp_ok is True for s in all_records["bigkeys.test"].servers)
+    assert all(s.udp_ok is True for s in all_records["secure.test"].servers)
+
+
+def test_dnskey_sizes_recorded(all_records):
+    keys = all_records["rsasha1.test"].servers[0].dnskeys
+    assert keys and {(k.algorithm, k.bits) for k in keys} == {(5, 1024)}
+    keys = all_records["secure.test"].servers[0].dnskeys
+    assert keys and all(k.algorithm == 13 and k.bits == 256 and k.flags in (256, 257) for k in keys)

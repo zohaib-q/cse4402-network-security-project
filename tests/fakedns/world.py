@@ -346,6 +346,8 @@ def build_world(scan_time: datetime) -> World:
     w.domain("notcp.test", Expect(S.SECURE, frozenset({P.TCP_UNSUPPORTED})),
              server_opts={0: {"tcp": False}, 1: {"tcp": False}})
     w.domain("partialtcp.test", Expect(S.SECURE, frozenset({P.TCP_UNSUPPORTED})), server_opts={1: {"tcp": False}})
+    # One server truncates every UDP answer, forcing TCP: reported in the TCP_forced column only.
+    w.domain("truncall.test", Expect(S.SECURE, frozenset()), server_opts={1: {"udp_limit": 12}})
 
     # ---- not signed / not anchored ----
     w.domain("unsigned.test", Expect(S.UNSIGNED), keys=None)

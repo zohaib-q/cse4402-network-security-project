@@ -109,20 +109,10 @@ def test_defaults_of_a_bare_record():
     assert rec.query_count == 0
 
 
-def test_csv_header_matches_pdf_plus_tcp():
-    assert CSV_HEADER == [
-        "Rank",
-        "Domain",
-        "Status",
-        "Nameservers (name | IP | ASN | prefix | org)",
-        "Signature_algorithms",
-        "Hash_algorithms",
-        "Problems",
-        "Denial",
-        "TTLs",
-        "Signature_validity",
-        "TCP",
-    ]
+def test_csv_header_keeps_the_pdf_columns():
+    for col in ("Rank", "Domain", "Status", "Hash_algorithms", "Problems", "Denial", "TTLs",
+                "Signature_validity", "Signature_algorithm_1", "NS1_name"):
+        assert col in CSV_HEADER
 
 
 def test_builders_produce_valid_defaults():

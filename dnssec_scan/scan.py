@@ -94,6 +94,7 @@ class _Probe:
     ns_ttl: int | None = None
     dnskey_ttl: int | None = None
     tcp_ok: bool | None = None
+    udp_ok: bool | None = None  # False: even a plain SOA over UDP comes back truncated (forces TCP)
     notes: list[str] = field(default_factory=list)
     queries: int = 0
 
@@ -124,6 +125,16 @@ async def _probe_basic(ctx: ScanContext, zone: Name, ip: str) -> _Probe:
         return p
     p.responsive = True
     p.responses.soa = soa.response
+    p.udp_ok = True
+    if soa.used_tcp:
+        # The UDP reply was truncated (TC). A signed SOA can honestly exceed the UDP size
+        # (several large RRSIGs during a key rollover), so ask once more without DNSSEC
+        # records: a server that truncates even that ~100-byte answer only works over TCP.
+        plain = await eng.query(zone, T.SOA, ip, dnssec=False)
+        p.queries += plain.sent
+        p.udp_ok = None if plain.response is None else not plain.used_tcp
+        if p.udp_ok is False:
+            p.notes.append(f"{ip}: truncates even a plain SOA over UDP, forcing TCP")
     p.soa_serial = int(find_rrset(soa.response, "answer", zone, T.SOA)[0].serial)
 
     jobs = [eng.query(zone, T.DNSKEY, ip), eng.query(zone, T.NS, ip)]
@@ -266,9 +277,11 @@ def _server_result(ctx: ScanContext, ns_name: str, ip: str, ver: int, p: _Probe 
         s.notes.append("IPv6 not probed: no IPv6 connectivity")
         return s
     s.notes.extend(p.notes)
+    s.udp_ok, s.tcp_ok = p.udp_ok, p.tcp_ok
     if not p.responsive:
         return s
-    s.soa_serial, s.ns_set, s.tcp_ok = p.soa_serial, list(p.ns_set), p.tcp_ok
+    s.soa_serial, s.ns_set = p.soa_serial, list(p.ns_set)
+    s.dnskeys = list(ev.dnskeys)
     s.has_dnskey = ev.has_dnskey
     s.dnskey_fingerprint = ev.dnskey_fingerprint
     s.chain_valid, s.self_valid = ev.chain_valid, ev.self_valid

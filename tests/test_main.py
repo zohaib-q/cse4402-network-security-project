@@ -199,7 +199,7 @@ def test_full_run_writes_database_and_csv(world, tmp_path, data_dir, plain_loade
         assert recs[name].scan_time == SCAN_TIME
 
     rows = list(csv.reader(out.open()))
-    assert rows[0] == CSV_HEADER and len(rows) == len(NAMES) + 1
+    assert rows[0][:5] == CSV_HEADER[:5] and "NS1_name" in rows[0] and len(rows) == len(NAMES) + 1
     assert [r[1] for r in rows[1:]] == NAMES  # ordered by rank
     assert rows[1][2] == Status.SECURE
 
@@ -234,6 +234,21 @@ def test_export_only(world, tmp_path, data_dir, plain_loader):
     assert M.main(["--export-only", "--db", str(tmp_path / "x.sqlite"), "-o", str(out),
                    "--data-dir", str(data_dir)]) == 0
     assert len(list(csv.reader(out.open()))) == 3
+
+
+def test_every_export_also_writes_the_signed_only_file(world, tmp_path, data_dir, plain_loader):
+    signed, unsigned = "secure.test", "unsigned.test"
+    assert signed in NAMES and unsigned in NAMES
+    inp = write_input(tmp_path / "in.csv", [signed, unsigned])
+    out = tmp_path / "res.csv"
+    assert M.main([str(inp), "-o", str(out), "--data-dir", str(data_dir), "--no-asn"], **fake_net(world)) == 0
+    assert M.signed_path(out) == tmp_path / "res-signed.csv"
+    assert sorted(r[1] for r in list(csv.reader(out.open()))[1:]) == [signed, unsigned]
+    assert [r[1] for r in list(csv.reader(M.signed_path(out).open()))[1:]] == [signed]
+    M.signed_path(out).unlink()
+    assert M.main(["--export-only", "--db", str(tmp_path / "res.sqlite"), "-o", str(out),
+                   "--data-dir", str(data_dir)]) == 0
+    assert M.signed_path(out).is_file()
 
 
 def test_export_only_without_a_database(tmp_path):

@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Callable, Iterable
 from .constants import Problem
 
 if TYPE_CHECKING:
-    from .record import DenialInfo, DomainRecord
+    from .record import DenialInfo, DomainRecord, KeyInfo
 
 log = logging.getLogger(__name__)
 
@@ -171,6 +171,67 @@ class AlgorithmRegistry:
 
     def is_deprecated_digest(self, n: int) -> bool:
         return self.digest.get(n, ("", False))[1]
+
+
+# --- public key sizes ----------------------------------------------------------
+
+RSA_ALGORITHMS = frozenset({1, 5, 7, 8, 10})
+RSA_MIN_BITS = 2048  # RSA keys shorter than this are flagged (NIST SP 800-57)
+DSA_ALGORITHMS = frozenset({3, 6})
+# Algorithms whose key size is fixed by the algorithm: the curve size in bits.
+_FIXED_KEY_BITS = {12: 256, 13: 256, 14: 384, 15: 256, 16: 456}
+
+
+def key_bits(algorithm: int, key: bytes) -> int | None:
+    """Size in bits of a DNSKEY's public key, from its wire-format key field.
+
+    RSA (RFC 3110): the modulus length, read past the exponent (whose length is one
+    byte, or 0 followed by two bytes). DSA (RFC 2536): 512 + 64*T. Elliptic curves:
+    the curve size. None for unknown algorithms or a malformed key.
+    """
+    if algorithm in RSA_ALGORITHMS:
+        if not key:
+            return None
+        exp_len, off = key[0], 1
+        if exp_len == 0:
+            if len(key) < 3:
+                return None
+            exp_len, off = int.from_bytes(key[1:3], "big"), 3
+        modulus = key[off + exp_len:]
+        return int.from_bytes(modulus, "big").bit_length() or None
+    if algorithm in DSA_ALGORITHMS:
+        return 512 + 64 * key[0] if key and key[0] <= 8 else None
+    return _FIXED_KEY_BITS.get(algorithm)
+
+
+def dnskey_infos(dnskeys: Iterable) -> list["KeyInfo"]:
+    """KeyInfo for each DNSKEY rdata (e.g. a dnspython DNSKEY RRset), sorted by tag.
+
+    For the scanner: ServerResult.dnskeys = dnskey_infos(dnskey_rrset).
+    """
+    import dns.dnssec
+
+    from .record import KeyInfo
+
+    out = [KeyInfo(key_tag=int(dns.dnssec.key_id(k)), algorithm=int(k.algorithm), flags=int(k.flags),
+                   bits=key_bits(int(k.algorithm), bytes(k.key)))
+           for k in (dnskeys or [])]
+    return sorted(out, key=lambda k: (k.key_tag, k.algorithm, k.flags))
+
+
+def rsa_short_keys(rec: "DomainRecord") -> list["KeyInfo"]:
+    """Distinct RSA DNSKEYs (on any server) shorter than RSA_MIN_BITS."""
+    return [k for k in served_keys(rec)
+            if k.algorithm in RSA_ALGORITHMS and k.bits is not None and k.bits < RSA_MIN_BITS]
+
+
+def served_keys(rec: "DomainRecord") -> list["KeyInfo"]:
+    """Distinct DNSKEYs served by any server, KSKs first, then by tag."""
+    seen: dict[tuple, "KeyInfo"] = {}
+    for s in rec.servers:
+        for k in s.dnskeys:
+            seen.setdefault((k.key_tag, k.algorithm, k.flags, k.bits), k)
+    return sorted(seen.values(), key=lambda k: (not k.flags & 1, k.key_tag, k.algorithm))
 
 
 # --- helpers over a DomainRecord ---------------------------------------------

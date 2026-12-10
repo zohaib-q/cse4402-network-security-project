@@ -4,7 +4,18 @@ import pytest
 from conftest import SCAN_TIME, make_denial, make_domain_record, make_ds, make_server_result
 
 from dnssec_scan.algorithms import AlgorithmRegistry
-from dnssec_scan.record import CSV_HEADER, EMPTY, NAMESERVERS_COLUMN, DenialInfo, to_csv_row
+from dnssec_scan.record import (
+    CSV_HEADER,
+    EMPTY,
+    NS_FIELDS,
+    CsvLayout,
+    DenialInfo,
+    KeyInfo,
+    csv_header,
+    csv_layout,
+    deploys_dnssec,
+    to_csv_row,
+)
 
 
 @pytest.fixture(scope="module")
@@ -12,70 +23,135 @@ def reg():
     return AlgorithmRegistry()
 
 
-def row(rec, reg):
-    r = to_csv_row(rec, reg)
-    assert len(r) == len(CSV_HEADER)
+def row(rec, reg, layout=None):
+    layout = layout or CsvLayout().fit(rec)
+    r = to_csv_row(rec, reg, layout)
+    header = csv_header(layout)
+    assert len(r) == len(header)
     assert all(r), r  # no empty cells: EMPTY stands in for them
-    out = dict(zip(CSV_HEADER, r))
-    out["Nameservers"] = out.pop(NAMESERVERS_COLUMN)
-    return out
+    return dict(zip(header, r))
+
+
+KSK = KeyInfo(key_tag=11111, algorithm=13, flags=257, bits=256)
+ZSK = KeyInfo(key_tag=22222, algorithm=13, flags=256, bits=256)
 
 
 def test_secure_domain_row(reg):
-    rec = make_domain_record(status="secure", problems=[])
-    r = row(rec, reg)
+    servers = [make_server_result(dnskeys=[ZSK, KSK], udp_ok=True),
+               make_server_result(ns_name="ns2.example.com", ip="198.51.100.53", dnskeys=[KSK, ZSK], udp_ok=True)]
+    r = row(make_domain_record(status="secure", problems=[], servers=servers), reg)
     assert r == {
         "Rank": "1",
         "Domain": "example.com",
         "Status": "secure",
-        "Nameservers": "ns1.example.com | 192.0.2.53 | 64500 | 192.0.2.0/24 | Example Org;\n"
-                       "ns2.example.com | 198.51.100.53 | 64500 | 192.0.2.0/24 | Example Org",
-        "Signature_algorithms": "13 ECDSAP256SHA256",
-        "Hash_algorithms": "2 SHA-256;1 SHA-1 (NSEC3)",
         "Problems": EMPTY,
+        "Signature_algorithm_count": "1",
+        "Signature_algorithm_1": "13 ECDSAP256SHA256",
+        "Hash_algorithms": "2 SHA-256;1 SHA-1 (NSEC3)",
+        "RSA_key_sizes": EMPTY,
+        "RSA_key_below_2048": EMPTY,
         "Denial": "NSEC3 opt-out=no iterations=0 salt_length=0",
         "TTLs": "NS=172800; DNSKEY=3600; DS=86400",
         "Signature_validity": "2026-12-21 12:00 UTC (14 days)",
-        "TCP": "yes",
+        "TCP_supported": "yes",
+        "TCP_forced": "no",
+        "NS1_name": "ns1.example.com",
+        "NS1_IPv4": "192.0.2.53",
+        "NS1_IPv4_ASN": "64500",
+        "NS1_IPv4_prefix": "192.0.2.0/24",
+        "NS1_IPv6": EMPTY,
+        "NS1_IPv6_ASN": EMPTY,
+        "NS1_IPv6_prefix": EMPTY,
+        "NS1_org": "Example Org",
+        "NS2_name": "ns2.example.com",
+        "NS2_IPv4": "198.51.100.53",
+        "NS2_IPv4_ASN": "64500",
+        "NS2_IPv4_prefix": "192.0.2.0/24",
+        "NS2_IPv6": EMPTY,
+        "NS2_IPv6_ASN": EMPTY,
+        "NS2_IPv6_prefix": EMPTY,
+        "NS2_org": "Example Org",
     }
+
+
+def test_header_narrowest_layout():
+    assert CSV_HEADER[:5] == ["Rank", "Domain", "Status", "Signature_algorithm_count", "Signature_algorithm_1"]
+    assert CSV_HEADER == csv_header(CsvLayout(1, 1))
+    assert CSV_HEADER[-len(NS_FIELDS):] == [f"NS1_{f}" for f in NS_FIELDS]
 
 
 def test_unsigned_unreachable_blanks(reg):
     rec = make_domain_record(
         rank=None, status="unreachable", problems=["nxdomain"], ds=[], ttls={},
-        delegation="nxdomain", servers=[],
+        delegation="nxdomain", servers=[], parent_ns=[],
     )
     r = row(rec, reg)
     assert r["Rank"] == EMPTY and r["Problems"] == "nxdomain"
-    for col in ("Nameservers", "Signature_algorithms", "Hash_algorithms", "Denial",
-                "TTLs", "Signature_validity", "TCP"):
-        assert r[col] == EMPTY, col
+    assert set(r.values()) - {"unreachable", "nxdomain", "example.com"} == {EMPTY}
 
 
-def test_org_and_missing_asn_sanitized(reg):
-    rec = make_domain_record(servers=[
-        make_server_result(org="Evil; Corp | Ltd", asn=None, prefix=None),
-        make_server_result(ns_name="ns2.example.com", ip="2001:db8::53", ip_version=6,
-                           probed=False, responsive=False, org=None),
-    ])
-    assert row(rec, reg)["Nameservers"] == (
-        "ns1.example.com | 192.0.2.53 | - | - | Evil Corp Ltd;\n"
-        "ns2.example.com | 2001:db8::53 | 64500 | 192.0.2.0/24 | -")
+def test_name_servers_group_ipv4_and_ipv6_per_name(reg):
+    rec = make_domain_record(parent_ns=["a.ns.net", "b.ns.net", "c.ns.net"], servers=[
+        make_server_result(ns_name="a.ns.net", ip="192.0.2.1", asn=64500, prefix="192.0.2.0/24", org="Org; A"),
+        make_server_result(ns_name="a.ns.net", ip="192.0.2.2", asn=None, prefix=None, org=None),
+        make_server_result(ns_name="a.ns.net", ip="2001:db8::1", ip_version=6, probed=False, responsive=False,
+                           asn=64501, prefix="2001:db8::/32", org="Org B"),
+        make_server_result(ns_name="b.ns.net", ip="2001:db8::2", ip_version=6, asn=64501,
+                           prefix="2001:db8::/32", org="Org B"),
+    ])  # c.ns.net has no address
+    r = row(rec, reg)
+    assert [r[f"NS1_{f}"] for f in NS_FIELDS] == [
+        "a.ns.net", "192.0.2.1;192.0.2.2", "64500;-", "192.0.2.0/24;-",
+        "2001:db8::1", "64501", "2001:db8::/32", "Org A; Org B"]
+    assert [r[f"NS2_{f}"] for f in NS_FIELDS] == [
+        "b.ns.net", EMPTY, EMPTY, EMPTY, "2001:db8::2", "64501", "2001:db8::/32", "Org B"]
+    assert [r[f"NS3_{f}"] for f in NS_FIELDS] == ["c.ns.net"] + [EMPTY] * 7
 
 
-def test_algorithms_multiple_sorted(reg):
+def test_layout_pads_narrow_rows_and_rejects_wide_ones(reg):
+    small = make_domain_record()
+    big = make_domain_record(servers=[make_server_result(ns_name="n1", dnskey_algorithms=[8, 13], rrsig_algorithms=[8, 13])],
+                             parent_ns=["n1", "n2", "n3"])
+    layout = csv_layout([small, big])
+    assert layout == CsvLayout(sig_algs=2, nameservers=3)
+    r = row(small, reg, layout)
+    assert r["Signature_algorithm_2"] == EMPTY and r["NS3_name"] == EMPTY
+    with pytest.raises(ValueError):
+        to_csv_row(big, reg, CsvLayout())
+
+
+def test_algorithms_one_column_each_and_count(reg):
     s = make_server_result(rrsig_algorithms=[8, 13], dnskey_algorithms=[13, 8, 5], denial=make_denial("NSEC"))
     rec = make_domain_record(ds=[make_ds(digest_type=2), make_ds(digest_type=1), make_ds(digest_type=2)],
                              servers=[s])
     r = row(rec, reg)
-    assert r["Signature_algorithms"] == "5 RSASHA1;8 RSASHA256;13 ECDSAP256SHA256"
+    assert r["Signature_algorithm_count"] == "3"
+    assert [r[f"Signature_algorithm_{i}"] for i in (1, 2, 3)] == [
+        "5 RSASHA1", "8 RSASHA256", "13 ECDSAP256SHA256"]
     assert r["Hash_algorithms"] == "1 SHA-1;2 SHA-256"
     assert r["Denial"] == "NSEC"
 
 
+@pytest.mark.parametrize("bits, expected", [((1024, 2048), "yes"), ((2048, 4096), "no"), ((None, None), EMPTY)])
+def test_rsa_key_sizes(reg, bits, expected):
+    keys = [KeyInfo(1, 8, 257, bits[0]), KeyInfo(2, 8, 256, bits[1]), KeyInfo(3, 13, 256, 256)]
+    r = row(make_domain_record(servers=[make_server_result(dnskeys=keys, dnskey_algorithms=[8, 13])]), reg)
+    assert r["RSA_key_below_2048"] == expected
+    # RSA keys only: the ECDSA key (tag 3) is not listed.
+    assert r["RSA_key_sizes"] == f"KSK 1 {bits[0] or '?'} bits;ZSK 2 {bits[1] or '?'} bits"
+    assert "rsa" not in r["Problems"]
+
+
+def test_rsa_keys_deduplicated_across_servers(reg):
+    k1, k2 = KeyInfo(1, 8, 257, 2048), KeyInfo(2, 8, 256, 1024)
+    rec = make_domain_record(servers=[make_server_result(dnskeys=[k1]),
+                                      make_server_result(ns_name="ns2.example.com", dnskeys=[k1, k2])])
+    assert row(rec, reg)["RSA_key_sizes"] == "KSK 1 2048 bits;ZSK 2 1024 bits"
+
+
 def test_denial_variants(reg):
     compact = make_server_result(denial=DenialInfo(kind="NSEC", compact=True))
-    optout = make_server_result(ns_name="ns2", denial=make_denial(
+    optout = make_server_result(ns_name="ns2.example.com", denial=make_denial(
         "NSEC3", opt_out=True, iterations=10, salt_length=8, wildcard=True))
     r = row(make_domain_record(servers=[compact, optout]), reg)
     assert r["Denial"] == ("NSEC compact=yes;"
@@ -97,7 +173,7 @@ def test_validity_days(reg, delta, expected):
     exp = SCAN_TIME + delta
     rec = make_domain_record(servers=[
         make_server_result(earliest_expiration=exp),
-        make_server_result(ns_name="ns2", earliest_expiration=SCAN_TIME + timedelta(days=30)),
+        make_server_result(ns_name="ns2.example.com", earliest_expiration=SCAN_TIME + timedelta(days=30)),
     ])
     assert row(rec, reg)["Signature_validity"] == f"{exp:%Y-%m-%d %H:%M} UTC {expected}"
 
@@ -111,7 +187,7 @@ def test_validity_naive_datetime(reg):
 def test_validity_ignores_unresponsive(reg):
     rec = make_domain_record(servers=[
         make_server_result(),
-        make_server_result(ns_name="ns2", responsive=False,
+        make_server_result(ns_name="ns2.example.com", responsive=False,
                            earliest_expiration=SCAN_TIME - timedelta(days=100)),
     ])
     assert row(rec, reg)["Signature_validity"].endswith("(14 days)")
@@ -121,12 +197,52 @@ def test_validity_ignores_unresponsive(reg):
     ((True, True), "yes"), ((False, False), "no"), ((True, False), "partial"),
     ((None, None), EMPTY), ((True, None), "yes"),
 ])
-def test_tcp_column(reg, tcp, expected):
+def test_tcp_supported(reg, tcp, expected):
     servers = [make_server_result(ns_name=f"ns{i}", tcp_ok=t) for i, t in enumerate(tcp)]
-    assert row(make_domain_record(servers=servers), reg)["TCP"] == expected
+    assert row(make_domain_record(servers=servers), reg)["TCP_supported"] == expected
 
 
-def test_tcp_ignores_unresponsive(reg):
+def test_tcp_supported_ignores_servers_that_answer_nothing(reg):
     servers = [make_server_result(tcp_ok=True),
                make_server_result(ns_name="ns2", responsive=False, tcp_ok=False)]
-    assert row(make_domain_record(servers=servers), reg)["TCP"] == "yes"
+    assert row(make_domain_record(servers=servers), reg)["TCP_supported"] == "yes"
+
+
+@pytest.mark.parametrize("udp, expected", [
+    ((True, True), "no"), ((True, False), "partial"), ((False, False), "yes"),
+    ((None, None), EMPTY), ((True, None), "no"),
+])
+def test_tcp_forced(reg, udp, expected):
+    servers = [make_server_result(ns_name=f"ns{i}", udp_ok=u) for i, u in enumerate(udp)]
+    r = row(make_domain_record(servers=servers), reg)
+    assert (r["TCP_supported"], r["TCP_forced"]) == ("yes", expected)
+
+
+def test_tcp_forced_ignores_unresponsive(reg):
+    servers = [make_server_result(udp_ok=True), make_server_result(ns_name="ns2", responsive=False, udp_ok=False)]
+    assert row(make_domain_record(servers=servers), reg)["TCP_forced"] == "no"
+
+
+def test_deploys_dnssec():
+    assert deploys_dnssec(make_domain_record())
+    assert deploys_dnssec(make_domain_record(ds=[]))  # DNSKEY, no DS
+    assert not deploys_dnssec(make_domain_record(ds=[], servers=[make_server_result(has_dnskey=False)]))
+
+
+def test_key_info_json_round_trip():
+    from dnssec_scan.record import DomainRecord
+
+    rec = make_domain_record(servers=[make_server_result(dnskeys=[KSK, ZSK], udp_ok=False)])
+    back = DomainRecord.from_json(rec.to_json())
+    assert back.servers[0].dnskeys == [KSK, ZSK] and back.servers[0].udp_ok is False
+    # Records saved before these fields existed still load.
+    d = rec.to_dict()
+    for s in d["servers"]:
+        del s["dnskeys"], s["udp_ok"]
+    old = DomainRecord.from_dict(d)
+    assert old.servers[0].dnskeys == [] and old.servers[0].udp_ok is None
+
+
+def test_naive_scan_time_ok(reg):
+    rec = make_domain_record(scan_time=datetime(2026, 12, 7, tzinfo=timezone.utc).replace(tzinfo=None))
+    assert row(rec, reg)["Domain"] == "example.com"

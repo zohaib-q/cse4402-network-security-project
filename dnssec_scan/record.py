@@ -10,6 +10,8 @@ from typing import TYPE_CHECKING, Any
 from .constants import Delegation
 
 if TYPE_CHECKING:  # avoid an import cycle at runtime
+    from collections.abc import Iterable
+
     from .algorithms import AlgorithmRegistry
 
 
@@ -33,6 +35,16 @@ class DenialInfo:
     opt_out: bool | None = None
     compact: bool = False  # NODATA-style "black lies" / RFC 9824 compact denial
     wildcard: bool = False  # the NX probe was answered from a wildcard
+
+
+@dataclass
+class KeyInfo:
+    """One DNSKEY served by a name server."""
+
+    key_tag: int
+    algorithm: int
+    flags: int  # 257 = KSK (SEP bit set), 256 = ZSK
+    bits: int | None = None  # public key size (RSA: modulus bits); None if unknown
 
 
 @dataclass
@@ -65,6 +77,10 @@ class ServerResult:
     earliest_expiration: datetime | None = None
     denial: DenialInfo | None = None
     tcp_ok: bool | None = None  # None = not tested
+    # True: a complete SOA answer over UDP. False: even a plain (no DO bit) SOA comes back
+    # truncated over UDP, so the server forces TCP. None: not tested (or unresponsive).
+    udp_ok: bool | None = None
+    dnskeys: list[KeyInfo] = field(default_factory=list)  # the DNSKEY RRset served here
 
 
 @dataclass
@@ -114,6 +130,7 @@ def _server_from_dict(d: dict[str, Any]) -> ServerResult:
     d["earliest_expiration"] = _parse_dt(d.get("earliest_expiration"))
     if d.get("denial") is not None:
         d["denial"] = DenialInfo(**d["denial"])
+    d["dnskeys"] = [KeyInfo(**k) for k in d.get("dnskeys", [])]
     return ServerResult(**d)
 
 
@@ -144,49 +161,109 @@ def _parse_dt(s: str | None) -> datetime | None:
 
 # ---- CSV serialization ------------------------------------------------------
 
-# Column order from the PDF, plus the TCP column (see CLAUDE.md "Output CSV").
-# The Nameservers header names the fields of each of its lines.
-NAMESERVERS_COLUMN = "Nameservers (name | IP | ASN | prefix | org)"
-CSV_HEADER: list[str] = [
-    "Rank",
-    "Domain",
-    "Status",
-    NAMESERVERS_COLUMN,
-    "Signature_algorithms",
-    "Hash_algorithms",
-    "Problems",
-    "Denial",
-    "TTLs",
-    "Signature_validity",
-    "TCP",
-]
+# One row per domain (see CLAUDE.md "Output CSV" and README.md). The number of
+# Signature_algorithm_N columns and of NS<i>_* column groups depends on the data:
+# Store.export_csv sizes them to the widest record (csv_layout).
 
-
-_LIST_SEP = ";"
-_NS_SEP = ";\n"  # one name-server IP per line inside the cell
-_NS_FIELD_SEP = " | "
 EMPTY = "-"  # written instead of an empty cell, so spreadsheets show it as empty
              # and don't spill the neighbouring cell's text across it
+_LIST_SEP = ";"
+
+# Per name server: its name, then its IPv4 and IPv6 addresses, each with the
+# parallel ;-separated lists of origin ASNs and BGP prefixes, then the AS org names.
+NS_FIELDS: tuple[str, ...] = ("name", "IPv4", "IPv4_ASN", "IPv4_prefix",
+                              "IPv6", "IPv6_ASN", "IPv6_prefix", "org")
+
+
+@dataclass(frozen=True)
+class CsvLayout:
+    """How many Signature_algorithm_N columns and NS<i>_* column groups to write."""
+
+    sig_algs: int = 1
+    nameservers: int = 1
+
+    def fit(self, rec: "DomainRecord") -> "CsvLayout":
+        """The smallest layout that holds both this layout and rec."""
+        from .algorithms import used_sig_algorithms
+
+        return CsvLayout(max(self.sig_algs, len(used_sig_algorithms(rec))),
+                         max(self.nameservers, len(ns_names(rec))))
+
+
+def csv_layout(records: "Iterable[DomainRecord]") -> CsvLayout:
+    layout = CsvLayout()
+    for rec in records:
+        layout = layout.fit(rec)
+    return layout
+
+
+def csv_header(layout: CsvLayout = CsvLayout()) -> list[str]:
+    return [
+        "Rank",
+        "Domain",
+        "Status",
+        "Signature_algorithm_count",
+        *(f"Signature_algorithm_{i}" for i in range(1, layout.sig_algs + 1)),
+        "Hash_algorithms",
+        "RSA_key_sizes",
+        "RSA_key_below_2048",
+        "Problems",
+        "Denial",
+        "TTLs",
+        "Signature_validity",
+        "TCP_supported",
+        "TCP_forced",
+        *(f"NS{i}_{f}" for i in range(1, layout.nameservers + 1) for f in NS_FIELDS),
+    ]
+
+
+CSV_HEADER: list[str] = csv_header()  # the narrowest layout
 
 
 def _clean(value: object) -> str:
-    """Field text safe inside the |- and ;-separated Nameservers column."""
+    """Field text safe inside a ;-separated list."""
     if value is None:
         return ""
-    return " ".join(str(value).replace("|", " ").replace(";", " ").split())
+    return " ".join(str(value).replace(";", " ").split())
 
 
-def _fmt_nameservers(rec: DomainRecord) -> str:
-    return _NS_SEP.join(
-        _NS_FIELD_SEP.join(_clean(v) or EMPTY for v in (s.ns_name, s.ip, s.asn, s.prefix, s.org))
-        for s in rec.servers
-    )
+# ---- name servers -------------------------------------------------------------
+
+def ns_names(rec: DomainRecord) -> list[str]:
+    """NS names in the parent's order, then any others the servers list."""
+    return list(dict.fromkeys([*rec.parent_ns, *(s.ns_name for s in rec.servers)]))
 
 
-def _fmt_sig_algs(rec: DomainRecord, algs: "AlgorithmRegistry") -> str:
+def _ns_cells(rec: DomainRecord, name: str) -> list[str]:
+    servers = [s for s in rec.servers if s.ns_name == name]
+    cells = [name]
+    for version in (4, 6):
+        ips = [s for s in servers if s.ip_version == version]
+        cells += [_LIST_SEP.join(s.ip for s in ips),
+                  _LIST_SEP.join(_clean(s.asn) or EMPTY for s in ips),
+                  _LIST_SEP.join(_clean(s.prefix) or EMPTY for s in ips)]
+    orgs = dict.fromkeys(o for s in servers if (o := _clean(s.org)))
+    cells.append("; ".join(orgs))
+    return cells
+
+
+def _fmt_nameservers(rec: DomainRecord, slots: int) -> list[str]:
+    names = ns_names(rec)
+    if len(names) > slots:
+        raise ValueError(f"{rec.domain}: {len(names)} name servers, layout has {slots}")
+    cells = [c for n in names for c in _ns_cells(rec, n)]
+    return cells + [""] * (len(NS_FIELDS) * (slots - len(names)))
+
+
+# ---- algorithms and keys --------------------------------------------------------
+
+def _fmt_sig_algs(rec: DomainRecord, algs: "AlgorithmRegistry", slots: int) -> list[str]:
     from .algorithms import used_sig_algorithms
 
-    return _LIST_SEP.join(f"{n} {algs.sig_alg_name(n)}" for n in used_sig_algorithms(rec))
+    used = used_sig_algorithms(rec)
+    if len(used) > slots:
+        raise ValueError(f"{rec.domain}: {len(used)} signature algorithms, layout has {slots}")
+    return [f"{n} {algs.sig_alg_name(n)}" for n in used] + [""] * (slots - len(used))
 
 
 def _fmt_hash_algs(rec: DomainRecord, algs: "AlgorithmRegistry") -> str:
@@ -196,6 +273,28 @@ def _fmt_hash_algs(rec: DomainRecord, algs: "AlgorithmRegistry") -> str:
     parts += [f"{n} {algs.nsec3_hash_name(n)} (NSEC3)" for n in used_nsec3_hash_algorithms(rec)]
     return _LIST_SEP.join(parts)
 
+
+def _fmt_rsa_keys(rec: DomainRecord) -> str:
+    """KSK/ZSK, key tag and modulus size of each distinct RSA DNSKEY."""
+    from .algorithms import RSA_ALGORITHMS, served_keys
+
+    return _LIST_SEP.join(
+        f"{'KSK' if k.flags & 1 else 'ZSK'} {k.key_tag} {'?' if k.bits is None else k.bits} bits"
+        for k in served_keys(rec) if k.algorithm in RSA_ALGORITHMS)
+
+
+def _fmt_rsa_short(rec: DomainRecord) -> str:
+    """yes: an RSA key below 2048 bits; no: RSA keys, all at least 2048; empty: no RSA key."""
+    from .algorithms import RSA_ALGORITHMS, rsa_short_keys, served_keys
+
+    if rsa_short_keys(rec):
+        return "yes"
+    if any(k.algorithm in RSA_ALGORITHMS and k.bits is not None for k in served_keys(rec)):
+        return "no"
+    return ""
+
+
+# ---- the rest ----------------------------------------------------------------------
 
 def _fmt_denial(d: DenialInfo) -> str:
     if d.kind == "NSEC3":
@@ -239,35 +338,57 @@ def _fmt_validity(rec: DomainRecord) -> str:
     return f"{exp:%Y-%m-%d %H:%M} UTC ({days} days)"
 
 
-def _fmt_tcp(rec: DomainRecord) -> str:
+def _yes_no_partial(flags: list[bool]) -> str:
     from .constants import TCP_NO, TCP_PARTIAL, TCP_YES
 
-    tested = [s.tcp_ok for s in _responsive(rec) if s.tcp_ok is not None]
-    if not tested:
+    if not flags:
         return ""
-    if all(tested):
+    if all(flags):
         return TCP_YES
-    return TCP_PARTIAL if any(tested) else TCP_NO
+    return TCP_PARTIAL if any(flags) else TCP_NO
 
 
-def to_csv_row(rec: DomainRecord, algs: "AlgorithmRegistry") -> list[str]:
-    """One CSV row in CSV_HEADER order (formats in CLAUDE.md "Output CSV").
+def _fmt_tcp(rec: DomainRecord) -> str:
+    """TCP_supported: do the responsive servers answer over TCP? yes / no / partial."""
+    return _yes_no_partial([s.tcp_ok for s in _responsive(rec) if s.tcp_ok is not None])
 
-    Lists inside a field are ";"-separated; Nameservers puts each IP on its own
-    line. Empty fields are written as EMPTY ("-") and mean "not applicable"
-    (e.g. no signatures, no responsive server, TCP not tested, no rank).
+
+def _fmt_tcp_forced(rec: DomainRecord) -> str:
+    """TCP_forced: do the responsive servers truncate even a plain SOA over UDP? yes / no / partial."""
+    return _yes_no_partial([s.udp_ok is False for s in _responsive(rec) if s.udp_ok is not None])
+
+
+def deploys_dnssec(rec: DomainRecord) -> bool:
+    """A DS at the parent, or a DNSKEY on any server."""
+    return bool(rec.ds) or any(s.has_dnskey for s in rec.servers)
+
+
+def to_csv_row(rec: DomainRecord, algs: "AlgorithmRegistry", layout: CsvLayout | None = None) -> list[str]:
+    """One CSV row in csv_header(layout) order (columns described in README.md).
+
+    layout defaults to the smallest one that fits this record. Lists inside a field
+    are ";"-separated. Empty fields are written as EMPTY ("-") and mean "not
+    applicable" (e.g. no signatures, no responsive server, TCP not tested, no rank).
     """
+    layout = layout or CsvLayout().fit(rec)
+    from .algorithms import used_sig_algorithms
+
+    n_algs = len(used_sig_algorithms(rec))
     row = [
         "" if rec.rank is None else str(rec.rank),
         rec.domain,
         rec.status or "",
-        _fmt_nameservers(rec),
-        _fmt_sig_algs(rec, algs),
+        str(n_algs) if n_algs else "",
+        *_fmt_sig_algs(rec, algs, layout.sig_algs),
         _fmt_hash_algs(rec, algs),
+        _fmt_rsa_keys(rec),
+        _fmt_rsa_short(rec),
         _LIST_SEP.join(rec.problems),
         _fmt_denials(rec),
         _fmt_ttls(rec),
         _fmt_validity(rec),
         _fmt_tcp(rec),
+        _fmt_tcp_forced(rec),
+        *_fmt_nameservers(rec, layout.nameservers),
     ]
     return [v or EMPTY for v in row]

@@ -121,6 +121,10 @@ These are now code on main: dataclasses in `dnssec_scan/record.py`, constants in
     earliest_expiration: datetime | None
     denial: DenialInfo | None
     tcp_ok: bool | None          # None = not tested
+    udp_ok: bool | None          # False = even a plain SOA (no DO bit) comes back truncated over UDP, so the server
+                                 # forces TCP; True = complete UDP answer; None = not tested / unresponsive
+    dnskeys: list[KeyInfo]       # the DNSKEY RRset served here: algorithms.dnskey_infos(rrset)
+@dataclass class KeyInfo:       key_tag: int; algorithm: int; flags: int (257 KSK / 256 ZSK); bits: int | None
 @dataclass class DomainRecord:
     rank: int | None; domain: str; scan_time: datetime   # when this domain was scanned; its signatures are checked against this time
     parent_zone: str | None; parent_secure: bool | None
@@ -133,7 +137,10 @@ These are now code on main: dataclasses in `dnssec_scan/record.py`, constants in
     problems: list[str]          # set by classify: final sorted union of all problems
     error: str | None = None     # unexpected exception text, if any
     query_count: int = 0
-CSV_HEADER: list[str];  def to_csv_row(rec: DomainRecord, algs: AlgorithmRegistry) -> list[str]
+CsvLayout(sig_algs, nameservers); csv_layout(records) -> CsvLayout; csv_header(layout) -> list[str]
+CSV_HEADER = csv_header(CsvLayout())   # the narrowest layout
+def to_csv_row(rec: DomainRecord, algs: AlgorithmRegistry, layout: CsvLayout | None = None) -> list[str]
+def deploys_dnssec(rec) -> bool   # a DS at the parent or a DNSKEY on any server
 # constants.CHAIN_BREAKING_PROBLEMS: the per-server codes that make chain_valid False
 
 # domains.py (Krish)
@@ -152,6 +159,8 @@ class AlgorithmRegistry:
     def is_deprecated_sig_alg(self, n: int) -> bool; def is_deprecated_digest(self, n: int) -> bool
 def algorithm_problems(rec: DomainRecord, reg: AlgorithmRegistry) -> list[str]
     # deprecated_algorithm, deprecated_digest, nsec3_params_not_recommended
+def key_bits(algorithm: int, key: bytes) -> int | None; def dnskey_infos(dnskey_rrset) -> list[KeyInfo]
+def rsa_short_keys(rec) -> list[KeyInfo]   # RSA keys under RSA_MIN_BITS (2048): a CSV flag, not a problem code
 
 # classify.py (Krish)
 def classify(rec: DomainRecord, reg: AlgorithmRegistry) -> tuple[str, list[str]]   # (status, all problems)
@@ -160,7 +169,8 @@ def classify(rec: DomainRecord, reg: AlgorithmRegistry) -> tuple[str, list[str]]
 class Store:
     def __init__(self, path: Path); def set_meta(self, key: str, value: str); def get_meta(self, key: str) -> str | None
     def done_domains(self) -> set[str]; def save(self, rec: DomainRecord)   # upsert; full record as JSON + key columns
-    def iter_records(self) -> Iterator[DomainRecord]; def export_csv(self, out: Path, algs: AlgorithmRegistry); def close(self)
+    def iter_records(self) -> Iterator[DomainRecord]; def close(self)
+    def export_csv(self, out: Path, algs: AlgorithmRegistry, *, signed_only: bool = False) -> int   # rows written
 
 # scan.py (Zohaib)
 async def scan_domain(entry: DomainEntry, ctx: ScanContext) -> DomainRecord   # evidence only; never raises (errors go in rec.error)
@@ -237,23 +247,21 @@ Decisions:
 
 Problem codes (semicolon-separated): rrsig_expired, rrsig_not_yet_valid, rrsig_invalid, rrsig_missing, ds_no_matching_key, ds_rrsig_invalid, dnskey_missing, dnskey_not_signed_by_ds_key, denial_missing, denial_invalid, unsupported_algorithm, deprecated_algorithm, deprecated_digest, nsec3_params_not_recommended, ns_inconsistent, ns_rrset_mismatch, soa_serial_mismatch, ns_parent_child_mismatch, ns_unreachable, lame_delegation, tcp_unsupported, nxdomain, no_zone_cut, parent_chain_invalid. Extend the list as needed (through `constants.py`), but keep codes snake_case.
 
-## Output CSV (PDF format + TCP column; one row per domain)
+## Output CSV (one row per domain; revised Dec 9 after the professor's feedback)
 
-| Column | Format |
-|---|---|
-| Rank | Tranco rank; `-` if the input has no ranks |
-| Domain | the domain name |
-| Status | one of the statuses above (PDF wording, with spaces) |
-| Nameservers (name \| IP \| ASN \| prefix \| org) | `name \| IP \| ASN \| prefix \| org` per NS IP, one per line, separated by `;` + newline (org added; strip `\|` and `;` from org names; a missing field is `-`). The header names the fields. |
-| Signature_algorithms | e.g. `13 ECDSAP256SHA256` |
-| Hash_algorithms | DS digest types + the NSEC3 hash, e.g. `2 SHA-256` |
-| Problems | `;`-separated codes |
-| Denial | `NSEC`, or `NSEC3 opt-out=yes iterations=0 salt_length=0` |
-| TTLs | `NS=…; DNSKEY=…; DS=…` |
-| Signature_validity | earliest RRSIG expiration (UTC) + days remaining |
-| TCP | **added**: `yes` / `no` / `partial` (all / none / some of the responsive NS IPs answer over TCP) |
+Every export writes two files: `results.csv` (every domain, for the deployment rate) and `results-signed.csv`
+(only domains that deploy DNSSEC: a DS or any DNSKEY). Column definitions for readers are in `README.md`; keep them in step.
 
-Every empty cell is written as `-`, so spreadsheets show what's not applicable and don't spill a long neighbouring cell over it.
+Columns, in order: Rank, Domain, Status, Signature_algorithm_count, Signature_algorithm_1..N (one per column),
+Hash_algorithms, RSA_key_sizes (`KSK 33751 2048 bits;ZSK 18303 1280 bits`, RSA keys only), RSA_key_below_2048 (yes/no),
+Problems, Denial, TTLs, Signature_validity, TCP_supported (yes/no/partial), TCP_forced (yes/no/partial: servers that
+truncate even a plain SOA over UDP), then per NS name i: NS{i}_name, NS{i}_IPv4, NS{i}_IPv4_ASN, NS{i}_IPv4_prefix,
+NS{i}_IPv6, NS{i}_IPv6_ASN, NS{i}_IPv6_prefix, NS{i}_org (address lists and their ASN/prefix lists are parallel, `;`-separated).
+
+- The number of Signature_algorithm_N columns and NS{i} groups is the widest record in that file (`csv_layout`), so `export_csv` reads the store twice.
+- Short RSA keys and forced TCP are columns only, not problem codes; the problem list is unchanged.
+- TCP_forced: when the DO-bit SOA over UDP is truncated, scan.py asks a plain SOA (no DO); only a server that truncates that too forces TCP. A signed SOA over 1232 bytes (e.g. during a rollover) is normal.
+- Every empty cell is written as `-`.
 
 Also store the full per-domain record as JSON in SQLite, for analysis.
 

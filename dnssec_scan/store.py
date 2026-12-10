@@ -15,7 +15,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from .record import CSV_HEADER, DomainRecord, to_csv_row
+from .record import DomainRecord, csv_header, csv_layout, deploys_dnssec, to_csv_row
 
 if TYPE_CHECKING:
     from .algorithms import AlgorithmRegistry
@@ -110,17 +110,29 @@ class Store:
         return dict(self._db.execute(
             "SELECT status, COUNT(*) FROM records GROUP BY status ORDER BY COUNT(*) DESC"))
 
-    def export_csv(self, out: Path, algs: "AlgorithmRegistry") -> None:
-        """Write CSV_HEADER + one row per domain, ordered by rank."""
+    def export_csv(self, out: Path, algs: "AlgorithmRegistry", *, signed_only: bool = False) -> int:
+        """Write the header + one row per domain, ordered by rank; return the row count.
+
+        Two passes: the first sizes the variable column groups (signature
+        algorithms, name servers) to the widest record. signed_only keeps the
+        domains that deploy DNSSEC (a DS at the parent or a DNSKEY on any server).
+        """
+        def records() -> Iterator[DomainRecord]:
+            return (r for r in self.iter_records() if not signed_only or deploys_dnssec(r))
+
+        layout = csv_layout(records())
         out = Path(out)
         out.parent.mkdir(parents=True, exist_ok=True)
         tmp = out.with_name(out.name + ".part")
+        rows = 0
         with open(tmp, "w", newline="", encoding="utf-8") as fh:
             w = csv.writer(fh)
-            w.writerow(CSV_HEADER)
-            for rec in self.iter_records():
-                w.writerow(to_csv_row(rec, algs))
+            w.writerow(csv_header(layout))
+            for rec in records():
+                w.writerow(to_csv_row(rec, algs, layout))
+                rows += 1
         tmp.replace(out)
+        return rows
 
     def close(self) -> None:
         self._db.close()

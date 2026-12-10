@@ -29,7 +29,7 @@ import dns.rdatatype
 import dns.rrset
 
 from .constants import CHAIN_BREAKING_PROBLEMS, Problem
-from .record import DenialInfo
+from .record import DenialInfo, KeyInfo
 
 T = dns.rdatatype
 Name = dns.name.Name
@@ -340,16 +340,19 @@ class ServerEvaluation:
     notes: list[str] = field(default_factory=list)
     earliest_expiration: datetime | None = None
     denial: DenialInfo | None = None
+    dnskeys: list[KeyInfo] = field(default_factory=list)
 
 
 def evaluate_server(zone: Name, ds_rdatas, r: ServerResponses, now: datetime) -> ServerEvaluation:
     """Validate one server's answers for `zone` against the parent's DS set."""
     from . import denial  # denial.py uses this module's helpers
+    from .algorithms import dnskey_infos
 
     ev = ServerEvaluation()
     dnskey_rrset = find_rrset(r.dnskey, "answer", zone, T.DNSKEY)
     ev.has_dnskey = bool(dnskey_rrset)
     ev.dnskey_fingerprint = dnskey_fingerprint(dnskey_rrset)
+    ev.dnskeys = dnskey_infos(dnskey_rrset)
     if dnskey_rrset:
         ev.dnskey_algorithms = sorted({int(k.algorithm) for k in dnskey_rrset})
     has_ds = bool(ds_rdatas)
