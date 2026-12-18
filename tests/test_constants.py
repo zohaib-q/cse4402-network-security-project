@@ -1,4 +1,4 @@
-"""Shared contract tests: statuses and problem codes match CLAUDE.md and the PDF."""
+"""Shared contract tests: statuses and problem codes match README.md and the PDF."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from dnssec_scan.constants import (
     Status,
 )
 
-CLAUDE_MD = Path(__file__).resolve().parent.parent / "CLAUDE.md"
+README_MD = Path(__file__).resolve().parent.parent / "README.md"
 
 
 def test_status_wording_and_precedence():
@@ -30,15 +30,14 @@ def test_status_wording_and_precedence():
     assert Status.SIGNED_NOT_ANCHORED == "signed but not anchored"
 
 
-def test_every_problem_code_listed_in_claude_md_exists():
-    text = CLAUDE_MD.read_text()
-    line = next(l for l in text.splitlines() if l.startswith("Problem codes (semicolon-separated):"))
-    listed = set(re.findall(r"\b[a-z0-9]+(?:_[a-z0-9]+)+\b|\bnxdomain\b", line.split(":", 1)[1]))
-    listed.discard("snake_case")
+def test_every_problem_code_is_defined_in_readme():
+    text = README_MD.read_text()
+    section = text.split("\n### Problems\n", 1)[1].split("\n### ", 1)[0]
+    listed = set(re.findall(r"^\| `([a-z0-9_]+)` \|", section, flags=re.MULTILINE))
     missing = listed - ALL_PROBLEMS
-    assert not missing, f"in CLAUDE.md but not in constants.py: {sorted(missing)}"
+    assert not missing, f"defined in README.md but not in constants.py: {sorted(missing)}"
     extra = ALL_PROBLEMS - listed
-    assert not extra, f"in constants.py but not in CLAUDE.md's list: {sorted(extra)}"
+    assert not extra, f"in constants.py but not defined in README.md: {sorted(extra)}"
 
 
 def test_problem_codes_are_snake_case_and_unique():

@@ -1,7 +1,7 @@
 """Evidence -> one status + the full problem list.
 
-See CLAUDE.md "Statuses" for the precedence order and decisions, and
-"Who emits which problem code" for which codes classify adds itself.
+See README.md "Statuses" and "Problems" for the definitions. Classify adds the
+codes that compare servers ("Comparisons across servers, and informational codes").
 
 Servers that weren't probed (IPv6 without v6 connectivity) are ignored here.
 Statuses are decided by the *responsive* probed servers only; unresponsive

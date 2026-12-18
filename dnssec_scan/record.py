@@ -161,7 +161,7 @@ def _parse_dt(s: str | None) -> datetime | None:
 
 # ---- CSV serialization ------------------------------------------------------
 
-# Two files per export (see CLAUDE.md "Output CSV" and README.md):
+# Two files per export (see README.md "Columns"):
 # - the domain file: one row per domain (csv_header / to_csv_row). The number of
 #   Signature_algorithm_N columns depends on the data: Store.export_csv sizes it
 #   to the widest record (csv_layout).

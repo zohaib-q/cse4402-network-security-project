@@ -1,6 +1,6 @@
 # cse4402-network-security-project
 
-Measures DNSSEC deployment and correctness across the Tranco top-1M. See `CLAUDE.md` for the design and `Project-Revised.pdf` for the spec.
+Measures DNSSEC deployment and correctness across the Tranco top-1M. See `Project-Revised.pdf` for the spec.
 
 ## Setup
 
@@ -28,7 +28,7 @@ python main.py top-1m.csv -o results.csv    # writes 4 CSV files (see Columns) +
 `prepare_data` downloads about 160 MB and takes 1–2 minutes. `top-1m.csv` (Tranco list 94LZ2) is in the repo.
 
 Test on a slice first: `python main.py top-1m.csv --limit 1000 -o results-1k.csv`. The full 1M scan takes many
-hours; `AWS_SETUP.md` describes running it on an EC2 instance.
+hours.
 
 ## Cross-validation and analysis
 

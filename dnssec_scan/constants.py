@@ -28,7 +28,7 @@ STATUS_ORDER: tuple[str, ...] = (
 
 
 class Problem:
-    """Problem codes. See CLAUDE.md, "Who emits which problem code"."""
+    """Problem codes. Each is defined in README.md, "Problems"."""
 
     # Per server (ServerResult.problems), from dnssec.py / denial.py
     RRSIG_EXPIRED = "rrsig_expired"
